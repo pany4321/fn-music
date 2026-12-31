@@ -120,7 +120,7 @@ jobs:
             :app:testStoreDebugUnitTest \
             :app:lintSideloadDebug \
             :app:lintStoreDebug
-          ./tool/release-metadata/test-generate-release-metadata.sh
+          bash ./tool/release-metadata/test-generate-release-metadata.sh
 
       - name: Restore release signing identity
         id: signing
