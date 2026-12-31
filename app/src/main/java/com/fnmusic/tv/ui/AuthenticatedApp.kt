@@ -2,6 +2,7 @@ package com.fnmusic.tv.ui
 
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -75,6 +76,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -3278,6 +3280,7 @@ private fun TrackCollection(
     val restoredFocus = remember(stateKey) { FocusRequester() }
     val listState = rememberLazyListState()
     val actionScope = rememberCoroutineScope()
+    val context = LocalContext.current
     var primaryActionRunning by remember(stateKey) { mutableStateOf(false) }
     var loadedContentRevision by rememberSaveable(stateKey) { mutableStateOf<Long?>(null) }
     var pendingRemoveTrack by remember(stateKey) { mutableStateOf<Track?>(null) }
@@ -3385,10 +3388,18 @@ private fun TrackCollection(
             retained.loading = false
         }
     }
+    fun reportPlayFailure(error: AppError, reason: String) {
+        Log.w("PlayAll", "play rejected ($stateKey): $reason, error=$error")
+        setError(error)
+        Toast.makeText(context, appErrorMessage(error), Toast.LENGTH_SHORT).show()
+    }
     fun play(index: Int) {
-        val target = tracks.getOrNull(index)?.takeIf(::isTrackPlayable) ?: return
+        val target = tracks.getOrNull(index)?.takeIf(::isTrackPlayable) ?: run {
+            Log.w("PlayAll", "no playable target ($stateKey): index=$index size=${tracks.size}")
+            return
+        }
         val window = exactTrackQueueWindow(loadedPages, index) ?: run {
-            setError(AppError.CollectionChanged)
+            reportPlayFailure(AppError.CollectionChanged, "exactTrackQueueWindow returned null")
             return
         }
         val queue = container.musicRepository.prepareQueue(window.items)
@@ -3396,15 +3407,18 @@ private fun TrackCollection(
         val segmentIds = window.segments.flatMap(QueuePageSegment::mediaIds)
         val queueIndex = queue.indexOfFirst { it.track.guid == target.guid }
         if (queueIds != segmentIds || queueIndex < 0) {
-            setError(AppError.TranscodeUnavailable)
+            reportPlayFailure(
+                AppError.TranscodeUnavailable,
+                "queue/segment mismatch: queueSize=${queueIds.size} segmentSize=${segmentIds.size} queueIndex=$queueIndex",
+            )
             return
         }
         if (queue.isEmpty()) {
-            setError(AppError.TranscodeUnavailable)
+            reportPlayFailure(AppError.TranscodeUnavailable, "prepared queue is empty")
             return
         }
         val sort = expectedSort ?: run {
-            setError(AppError.CollectionChanged)
+            reportPlayFailure(AppError.CollectionChanged, "expectedSort is null")
             return
         }
         actionScope.launch {
@@ -3420,11 +3434,11 @@ private fun TrackCollection(
                     segments = window.segments,
                 )
             }.getOrElse {
-                setError(AppError.Unknown(it.message))
+                reportPlayFailure(AppError.Unknown(it.message), "playQueue threw: ${it.message}")
                 return@launch
             }
             if (transition == null) {
-                setError(AppError.TranscodeUnavailable)
+                reportPlayFailure(AppError.TranscodeUnavailable, "playQueue returned null transition")
                 return@launch
             }
             runCatching { transition.awaitCommitted() }
@@ -3432,7 +3446,9 @@ private fun TrackCollection(
                     setError(null)
                     onPlayer(target)
                 }
-                .onFailure { setError(AppError.Unknown(it.message)) }
+                .onFailure {
+                    reportPlayFailure(AppError.Unknown(it.message), "awaitCommitted failed: ${it.message}")
+                }
         }
     }
     fun runPrimaryAction() {
@@ -3924,37 +3940,41 @@ private fun DetailTrackCollection(
                         )
                     }
                     val primaryShape = RoundedCornerShape(6.dp)
-                    Button(
-                        enabled = primaryActionEnabled,
-                        onClick = onPrimaryAction,
-                        modifier = Modifier
-                            .then(if (focusedKey == "primary-action") Modifier.focusRequester(restoredFocus) else Modifier)
-                            .onFocusChanged { if (it.isFocused) onFocusKey("primary-action") }
-                            .height(44.dp),
-                        shape = ButtonDefaults.shape(
-                            primaryShape,
-                            primaryShape,
-                            primaryShape,
-                            primaryShape,
-                            primaryShape,
-                        ),
-                        scale = ButtonDefaults.scale(focusedScale = 1.035f),
-                        colors = ButtonDefaults.colors(
-                            containerColor = FnColors.Surface,
-                            contentColor = FnColors.Text,
-                            focusedContainerColor = FnColors.FocusFill,
-                            focusedContentColor = FnColors.Text,
-                            pressedContainerColor = FnColors.FocusFill,
-                            pressedContentColor = FnColors.Text,
-                        ),
-                        border = ButtonDefaults.border(
-                            border = Border(BorderStroke(1.dp, FnColors.Coral.copy(alpha = 0.76f)), shape = primaryShape),
-                            focusedBorder = Border(BorderStroke(1.5.dp, FnColors.Coral), shape = primaryShape),
-                            pressedBorder = Border(BorderStroke(1.5.dp, FnColors.Coral), shape = primaryShape),
-                        ),
-                        contentPadding = PaddingValues(horizontal = 19.dp, vertical = 0.dp),
-                    ) {
-                        Text("▶  $primaryActionLabel", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    // 异步加载使 enabled 从 false 切到 true 时重建 Button 节点，
+                    // 与“清空/删除歌单/返回”保持相同的首帧启用挂载行为，规避触屏失效。
+                    key(primaryActionEnabled) {
+                        Button(
+                            enabled = primaryActionEnabled,
+                            onClick = onPrimaryAction,
+                            modifier = Modifier
+                                .then(if (focusedKey == "primary-action") Modifier.focusRequester(restoredFocus) else Modifier)
+                                .onFocusChanged { if (it.isFocused) onFocusKey("primary-action") }
+                                .height(44.dp),
+                            shape = ButtonDefaults.shape(
+                                primaryShape,
+                                primaryShape,
+                                primaryShape,
+                                primaryShape,
+                                primaryShape,
+                            ),
+                            scale = ButtonDefaults.scale(focusedScale = 1.035f),
+                            colors = ButtonDefaults.colors(
+                                containerColor = FnColors.Surface,
+                                contentColor = FnColors.Text,
+                                focusedContainerColor = FnColors.FocusFill,
+                                focusedContentColor = FnColors.Text,
+                                pressedContainerColor = FnColors.FocusFill,
+                                pressedContentColor = FnColors.Text,
+                            ),
+                            border = ButtonDefaults.border(
+                                border = Border(BorderStroke(1.dp, FnColors.Coral.copy(alpha = 0.76f)), shape = primaryShape),
+                                focusedBorder = Border(BorderStroke(1.5.dp, FnColors.Coral), shape = primaryShape),
+                                pressedBorder = Border(BorderStroke(1.5.dp, FnColors.Coral), shape = primaryShape),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 19.dp, vertical = 0.dp),
+                        ) {
+                            Text("▶  $primaryActionLabel", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     if (clearActionEnabled || clearing) {
                         // 放在"播放全部"右侧：左/下走几何（播放全部、第一行），右边界取消避免逃逸。

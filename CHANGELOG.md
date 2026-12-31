@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.11 - 2026-12-31
+
+### 修复
+
+- **歌单/收藏/最近播放首次进入时触屏点击「播放全部」无响应**：`TouchButton.touchCompatibleClick` 改为常驻挂载 `pointerInput` 并通过 `enabledState` 在手势内判定启用态，避免 `enabled` 从 `false` 切为 `true` 时动态挂载手势节点；同时在 `DetailTrackCollection` 中为「播放全部」按钮加上 `key(primaryActionEnabled)`，使其启用后按首帧即启用态重建（与“清空/删除歌单/返回”按钮一致）。
+- **播放全部错误可见性**：为 `TrackCollection.play` 的全部拦截/失败分支补充 `Log.w("PlayAll", ...)` 与 `Toast` 提示，避免异常路径静默无反馈。
+
 ## 2.6.10 - 2026-12-31
 
 ### 修复

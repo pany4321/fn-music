@@ -30,9 +30,10 @@ internal fun Button(
     content: @Composable RowScope.() -> Unit,
 ) {
     val latestOnClick = rememberUpdatedState(onClick)
+    val latestEnabled = rememberUpdatedState(enabled)
     TvMaterialButton(
         onClick = onClick,
-        modifier = modifier.touchCompatibleClick(enabled = enabled, onClickState = latestOnClick),
+        modifier = modifier.touchCompatibleClick(enabledState = latestEnabled, onClickState = latestOnClick),
         enabled = enabled,
         scale = scale,
         shape = shape,
@@ -43,38 +44,36 @@ internal fun Button(
     )
 }
 
-private fun Modifier.touchCompatibleClick(enabled: Boolean, onClickState: State<() -> Unit>): Modifier =
-    if (!enabled) {
-        this
-    } else {
-        pointerInput(enabled, onClickState) {
-            awaitEachGesture {
-                val down = awaitFirstDown(
-                    requireUnconsumed = false,
-                    pass = PointerEventPass.Initial,
-                )
-                if (down.isConsumed) return@awaitEachGesture
-                val pointerId = down.id
-                val downPosition = down.position
-                var moved = false
+private fun Modifier.touchCompatibleClick(
+    enabledState: State<Boolean>,
+    onClickState: State<() -> Unit>,
+): Modifier = pointerInput(enabledState, onClickState) {
+    awaitEachGesture {
+        val down = awaitFirstDown(
+            requireUnconsumed = false,
+            pass = PointerEventPass.Initial,
+        )
+        if (!enabledState.value || down.isConsumed) return@awaitEachGesture
+        val pointerId = down.id
+        val downPosition = down.position
+        var moved = false
 
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                    if ((change.position - downPosition).getDistance() > viewConfiguration.touchSlop) {
-                        moved = true
-                    }
-                    if (!change.pressed && change.previousPressed) {
-                        val withinBounds = change.position.x in 0f..size.width.toFloat() &&
-                            change.position.y in 0f..size.height.toFloat()
-                        if (!moved && withinBounds) {
-                            change.consume()
-                            onClickState.value()
-                        }
-                        break
-                    }
-                    if (!change.pressed) break
-                }
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+            if ((change.position - downPosition).getDistance() > viewConfiguration.touchSlop) {
+                moved = true
             }
+            if (!change.pressed && change.previousPressed) {
+                val withinBounds = change.position.x in 0f..size.width.toFloat() &&
+                    change.position.y in 0f..size.height.toFloat()
+                if (enabledState.value && !moved && withinBounds) {
+                    change.consume()
+                    onClickState.value()
+                }
+                break
+            }
+            if (!change.pressed) break
         }
     }
+}

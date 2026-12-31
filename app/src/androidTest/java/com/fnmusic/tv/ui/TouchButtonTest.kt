@@ -10,9 +10,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -45,6 +47,35 @@ class TouchButtonTest {
         }
 
         composeRule.onNodeWithContentDescription("触摸按钮")
+            .performTouchInput { click() }
+
+        composeRule.runOnIdle { assertEquals(1, clicks.get()) }
+    }
+
+    @Test fun disabledToEnabledTransitionStillAcceptsFirstTouchTap() {
+        val clicks = AtomicInteger(0)
+        val enabledState = mutableStateOf(false)
+        composeRule.setContent {
+            FnMusicTheme {
+                Button(
+                    enabled = enabledState.value,
+                    onClick = { clicks.incrementAndGet() },
+                    modifier = Modifier
+                        .size(width = 240.dp, height = 120.dp)
+                        .semantics { contentDescription = "异步启用按钮" },
+                ) {
+                    androidx.tv.material3.Text("播放全部")
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("异步启用按钮")
+            .performTouchInput { click() }
+        composeRule.runOnIdle { assertEquals(0, clicks.get()) }
+
+        composeRule.runOnIdle { enabledState.value = true }
+        composeRule.onNodeWithContentDescription("异步启用按钮")
+            .assertIsEnabled()
             .performTouchInput { click() }
 
         composeRule.runOnIdle { assertEquals(1, clicks.get()) }
