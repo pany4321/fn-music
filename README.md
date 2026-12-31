@@ -152,9 +152,11 @@ app/build/outputs/apk/sideload/debug/
 ```sh
 ./gradlew \
   :core:model:test \
+  :core:lyrics:test \
   :core:data:testDebugUnitTest \
   :core:playback:testDebugUnitTest \
   :app:testSideloadDebugUnitTest \
+  :app:testStoreDebugUnitTest \
   :app:lintSideloadDebug \
   :app:lintStoreDebug
 ```

@@ -5,13 +5,16 @@ package com.fnmusic.tv.core.lyrics
 
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import java.io.ByteArrayInputStream
-import java.util.Base64
 import java.util.zip.InflaterInputStream
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -451,13 +454,19 @@ class LrclibLyricsSource(
     }
 
     private fun rememberInline(remoteId: String, syncedLyrics: String) = synchronized(inlineLock) {
-        inlineTrackBytes += syncedLyrics.length
-        // 热门曲的检索响应可达 181KB：按条数（64 条）上限最坏驻留数 MB，改按字节预算淘汰
+        inlineLyrics.remove(remoteId)?.let { previous -> inlineTrackBytes -= previous.length * 2 }
+        val entryBytes = syncedLyrics.length * 2
+        inlineTrackBytes += entryBytes
+        // 热门曲的检索响应可达 181KB：按字节预算淘汰（UTF-16 每字符 2 字节）
         while (inlineTrackBytes > MAX_INLINE_BYTES && inlineLyrics.isNotEmpty()) {
             val eldest = inlineLyrics.keys.firstOrNull() ?: break
-            inlineTrackBytes -= (inlineLyrics.remove(eldest)?.length ?: 0)
+            inlineTrackBytes -= (inlineLyrics.remove(eldest)?.length ?: 0) * 2
         }
-        inlineLyrics[remoteId] = syncedLyrics
+        if (entryBytes <= MAX_INLINE_BYTES) {
+            inlineLyrics[remoteId] = syncedLyrics
+        } else {
+            inlineTrackBytes -= entryBytes
+        }
     }
 
     private fun recallInline(remoteId: String): String? = synchronized(inlineLock) {
@@ -491,10 +500,15 @@ class LrclibLyricsSource(
      */
     private suspend fun pace() {
         if (interRequestDelayMs <= 0L) return
-        val last = LrclibSharedState.lastRequestAtMs
-        if (last <= 0L) return
-        val remaining = interRequestDelayMs - (now() - last)
-        if (remaining > 0L) delay(remaining)
+        LrclibSharedState.paceMutex.withLock {
+            val nowMs = System.nanoTime() / 1_000_000L
+            val last = LrclibSharedState.lastRequestAtNanosMs
+            if (last > 0L) {
+                val remaining = interRequestDelayMs - (nowMs - last)
+                if (remaining > 0L) delay(remaining)
+            }
+            LrclibSharedState.lastRequestAtNanosMs = System.nanoTime() / 1_000_000L
+        }
     }
 
     private fun toCandidate(record: JsonObject): LyricsCandidate? {
@@ -532,15 +546,21 @@ class LrclibLyricsSource(
  * [resetForTest] 归零，避免用例互相污染。
  */
 internal object LrclibSharedState {
+    val paceMutex = Mutex()
+
     @Volatile
     var cooldownUntilMs: Long = 0L
 
     @Volatile
     var lastRequestAtMs: Long = 0L
 
+    @Volatile
+    var lastRequestAtNanosMs: Long = 0L
+
     fun resetForTest() {
         cooldownUntilMs = 0L
         lastRequestAtMs = 0L
+        lastRequestAtNanosMs = 0L
     }
 }
 
@@ -620,33 +640,59 @@ private fun decryptKrc(value: String): String = try {
     throw LyricsPayloadException("Invalid Kugou KRC payload", cause)
 }
 
+private const val MAX_INFLATED_BYTES = 1 * 1024 * 1024
+
 private fun inflate(value: ByteArray): String = InflaterInputStream(ByteArrayInputStream(value)).use { stream ->
-    stream.readBytes().toString(Charsets.UTF_8)
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(4096)
+    while (true) {
+        val read = stream.read(buffer)
+        if (read < 0) break
+        if (output.size() + read > MAX_INFLATED_BYTES) {
+            throw LyricsPayloadException("Inflated lyric payload exceeds size limit")
+        }
+        output.write(buffer, 0, read)
+    }
+    output.toByteArray().toString(Charsets.UTF_8)
 }
 
+@OptIn(ExperimentalEncodingApi::class)
 private fun encodeBase64(value: String): String =
-    Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8))
+    Base64.Default.encode(value.toByteArray(Charsets.UTF_8))
 
 private fun decodeBase64(value: String): String = decodeBase64Bytes(value).toString(Charsets.UTF_8)
 
+@OptIn(ExperimentalEncodingApi::class)
 private fun decodeBase64Bytes(value: String): ByteArray = try {
-    Base64.getDecoder().decode(value)
+    Base64.Default.decode(value)
 } catch (cause: IllegalArgumentException) {
     throw LyricsPayloadException("Invalid base64 lyric payload", cause)
 }
 
-private val HTML_ENTITY = Regex("&#(\\d+);")
+private val HTML_ENTITY = Regex("&(#x?[0-9a-fA-F]+|[a-zA-Z]+);")
 private val MARKUP_TAG = Regex("<[^>]+>")
 
-private fun decodeHtml(value: String): String = value
-    .replace("&amp;", "&")
-    .replace("&lt;", "<")
-    .replace("&gt;", ">")
-    .replace("&quot;", "\"")
-    .replace("&#39;", "'")
-    .replace(HTML_ENTITY) { match ->
-        match.groupValues[1].toIntOrNull()?.let { codePoint -> String(Character.toChars(codePoint)) }.orEmpty()
+private fun decodeHtml(value: String): String = HTML_ENTITY.replace(value) { match ->
+    when (val entity = match.groupValues[1]) {
+        "amp" -> "&"
+        "lt" -> "<"
+        "gt" -> ">"
+        "quot" -> "\""
+        "apos" -> "'"
+        else -> {
+            val codePoint = when {
+                entity.startsWith("#x", ignoreCase = true) -> entity.substring(2).toIntOrNull(16)
+                entity.startsWith("#") -> entity.substring(1).toIntOrNull(10)
+                else -> null
+            }
+            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+                String(Character.toChars(codePoint))
+            } else {
+                match.value
+            }
+        }
     }
+}
 
 private fun stripMarkup(value: String): String = decodeHtml(MARKUP_TAG.replace(value, "")).trim()
 

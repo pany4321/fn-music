@@ -38,8 +38,10 @@ internal class LocalPlaybackSessionStore(
 
     override suspend fun clear(namespace: String) {
         localStore.clearNamespace(namespace, includeEssential = true)
-        context.getSharedPreferences(RESUMPTION_PREFS, Context.MODE_PRIVATE)
-            .edit { putString(LAST_NAMESPACE, null) }
+        val prefs = context.getSharedPreferences(RESUMPTION_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(LAST_NAMESPACE, null) == namespace) {
+            prefs.edit { putString(LAST_NAMESPACE, null) }
+        }
     }
 
     private companion object {

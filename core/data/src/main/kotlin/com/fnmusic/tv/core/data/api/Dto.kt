@@ -18,7 +18,6 @@ import com.fnmusic.tv.core.model.UserGuid
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import java.time.OffsetDateTime
 
 @Serializable
 data class SystemConfigDto(
@@ -182,12 +181,11 @@ internal fun JsonPrimitive?.favoriteTimeMillisOrNull(): Long? {
     val primitive = this ?: return null
     val numeric = primitive.longOrNull ?: primitive.content.trim().toLongOrNull()
     if (numeric != null) return numeric.normalizeEpochMillis()
-    return runCatching {
-        OffsetDateTime.parse(primitive.content.trim()).toInstant().toEpochMilli()
-    }.getOrNull()
+    return parseIso8601MillisOrNull(primitive.content)
 }
 
-private fun Long.normalizeEpochMillis(): Long = when {
+private fun Long.normalizeEpochMillis(): Long? = when {
+    this <= 0L -> null
     this >= 1_000_000_000_000L -> this
     this >= 1_000_000_000L -> this * 1_000L
     else -> this

@@ -102,7 +102,6 @@ import kotlinx.coroutines.launch
 internal fun FnMusicApp(container: AppUiDependencies, onExitApplication: () -> Unit) {
     val session by container.sessionRepository.state.collectAsStateWithLifecycle()
     val playback by container.playbackController.state.collectAsStateWithLifecycle()
-    val updateState by container.updateController.state.collectAsStateWithLifecycle()
     // 主题即时生效：偏好一改，FnColors 的可见状态随之更新，所有读取处立即换色。
     val theme by container.appPreferences.theme.collectAsStateWithLifecycle()
     LaunchedEffect(theme) { FnColors.applyTheme(themeColors(theme)) }
@@ -164,13 +163,14 @@ internal fun FnMusicApp(container: AppUiDependencies, onExitApplication: () -> U
                                     onHistoryClear = container.sessionRepository::clearLoginHistory,
                                     historyDraft = container.sessionRepository::loginDraft,
                                     onTestSource = container.sessionRepository::testSource,
+                                    onProbe = container.authenticatedActions::probeServer,
                                 )
                             }
                             is SessionState.SignedIn -> {
                                 AuthenticatedApp(container, current, playback, onExitApplication)
                             }
                         }
-                        UpdateDialogHost(updateState, container.updateController)
+                        UpdateDialogHost(container.updateController)
                     }
                 }
             }
@@ -956,7 +956,7 @@ internal fun LoginActionButton(
                     !enabled -> FnColors.Disabled
                     focused -> FnColors.CardFocused
                     selected -> FnColors.FocusFill
-                    else -> FnColors.CardFocused
+                    else -> FnColors.Card
                 },
                 shape,
             )
@@ -982,7 +982,6 @@ internal fun LoginActionButton(
                     else -> false
                 }
             }
-            .focusable(enabled)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

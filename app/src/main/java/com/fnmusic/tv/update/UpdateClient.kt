@@ -9,7 +9,9 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.Call
@@ -28,16 +30,18 @@ internal class UpdateClient(
 ) : UpdateManifestSource {
     private val json = Json { ignoreUnknownKeys = false; isLenient = false }
 
-    override suspend fun fetchManifest(): UpdateManifest {
+    override suspend fun fetchManifest(): UpdateManifest = withContext(Dispatchers.IO) {
         val endpointUri = validateHttpsUri(endpoint, "更新地址")
         val request = Request.Builder()
             .url(endpoint)
             .header("Accept", "application/json")
             .header("Cache-Control", "no-cache")
             .build()
-        return client.newCall(request).await().use { response ->
+        client.newCall(request).await().use { response ->
             if (!response.isSuccessful) throw UpdateFailure("检查更新失败（${response.code}）")
-            if (response.request.url.host != endpointUri.host) throw UpdateFailure("更新地址发生了跨域跳转")
+            if (!response.request.url.host.equals(endpointUri.host, ignoreCase = true)) {
+                throw UpdateFailure("更新地址发生了跨域跳转")
+            }
             val contentLength = response.body.contentLength()
             if (contentLength > MAX_UPDATE_MANIFEST_BYTES) throw UpdateFailure("更新信息过大")
             val bytes = response.body.byteStream().use { input ->

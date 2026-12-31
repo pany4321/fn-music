@@ -320,7 +320,10 @@ internal class ArtworkCache(
             lastTouchAt[path] = now
             // 容量守卫：超限清掉已过节流窗口的条目（无界增长在低堆设备上是真实压力）
             if (lastTouchAt.size > 4096) {
-                lastTouchAt.entries.removeIf { now - it.value > TOUCH_THROTTLE_MS }
+                val iterator = lastTouchAt.entries.iterator()
+                while (iterator.hasNext()) {
+                    if (now - iterator.next().value > TOUCH_THROTTLE_MS) iterator.remove()
+                }
             }
         }
         diskMutex.withLock {

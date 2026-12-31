@@ -477,7 +477,8 @@ internal class JellyfinMusicBackend(
      */
     private suspend fun searchMergedItems(query: String, page: Int, size: Int): JellyfinItemsDto = coroutineScope {
         // 三路探测互相独立：此前纯串行时一次搜索 = 2~6 个 RTT 相加，遥控器逐字搜索体感极差。
-        val directDeferred = async { runSearchItems(query, page, size, AUDIO) }
+        val windowLimit = offsetOf(page, size) + size
+        val directDeferred = async { runSearchItems(query, 1, windowLimit, AUDIO) }
         val albumDeferred = async { runSearchItems(query, 1, RELATED_SEARCH_LIMIT, MUSIC_ALBUM) }
         val artistDeferred = async { runSearchItems(query, 1, RELATED_SEARCH_LIMIT, MUSIC_ARTIST) }
         val direct = directDeferred.await()
@@ -543,7 +544,8 @@ internal class JellyfinMusicBackend(
      * `SearchTerm`（专辑名）并上「歌手名命中的歌手的专辑」。
      */
     private suspend fun searchAlbumsMergedItems(query: String, page: Int, size: Int): JellyfinItemsDto {
-        val direct = runSearchItems(query, page, size, MUSIC_ALBUM)
+        val windowLimit = offsetOf(page, size) + size
+        val direct = runSearchItems(query, 1, windowLimit, MUSIC_ALBUM)
         val artistItems = runSearchItems(query, 1, RELATED_SEARCH_LIMIT, MUSIC_ARTIST)
         val artistIds = artistItems.Items.take(RELATED_SEARCH_LIMIT).map { it.Id }
         val extras = if (artistIds.isEmpty()) {
@@ -660,7 +662,7 @@ internal class JellyfinMusicBackend(
 
         /** 能与 ExoPlayer 直连的容器（其余交给服务端转码）。 */
         val DIRECT_PLAYABLE_CONTAINERS = setOf(
-            "flac", "mp3", "aac", "m4a", "mp4", "ogg", "oga", "opus", "wav", "pcm", "mka",
+            "flac", "mp3", "aac", "m4a", "mp4", "ogg", "oga", "opus", "wav", "mka",
         )
     }
 }
@@ -679,7 +681,8 @@ internal fun mergeSearchPages(pages: List<JellyfinItemsDto>, page: Int, size: In
         .toList()
     val offset = ((page.coerceAtLeast(1) - 1) * size)
     val window = merged.drop(offset).take(size)
-    return JellyfinItemsDto(Items = window, TotalRecordCount = merged.size)
+    val total = maxOf(merged.size, pages.maxOfOrNull { it.TotalRecordCount } ?: 0)
+    return JellyfinItemsDto(Items = window, TotalRecordCount = total)
 }
 
 private fun <Domain> JellyfinItemsDto.decoded(

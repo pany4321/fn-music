@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.6.9 - 2026-12-31
+
+### 修复与安全
+
+- **文档脱敏**：清理规格文档中的明文测试密码、端口与设备序列号（旧密码请务必在服务端轮换）。
+- **Android 6.0–7.1（API 23–25）兼容性修复**：移除/替换多处未脱糖的 API 24+/26+ 调用——`LyricsMatchPolicy` 的 `String.codePoints()` 改为纯 Kotlin 码点遍历；`OnlineLyricsSources` 的 `java.util.Base64` 改用 Kotlin 标准库 `kotlin.io.encoding.Base64`；`LocalStore`/`ArtworkCache`/`MusicRepository` 的 `Collection.removeIf` 改用迭代器删除；`JellyfinApi`/`JellyfinDtos`/`Dto` 的 `java.time.*` 改为 API 23 兼容的 `Iso8601` 解析与格式化工具；`PlaybackService` 的符号链接检查在 API < 26 改用 `Os.lstat`。
+- **歌单缓存失效修复**：`createPlaylist`/`deletePlaylist`/`invalidatePlaylistPages` 现使用带契约版本号的源键（`contractVersionedKey`），并同步清理 Room 缓存行与 `_playlistCovers`，创建/删除歌单及增删曲目立即生效。
+- **切源竞态保护**：`AuthenticatedAppCoordinator` 与 `PlaybackController.clearSession(expectedNamespace)` 协作，防止应用内切换音乐源时误清新账号的播放会话与鉴权头。
+- **自更新加固**：`UpdateClient.fetchManifest()` 切回 `Dispatchers.IO`（消除主线程读网络流）；域名校验大小写不敏感；活跃安装/权限态拦截定时与手动检查；返回应用后于 IO 线程二次校验 APK 完整性；下载取消与清理全量异步化并对进度按 100ms / 1% 节流；`UpdateProgressDialog`/`UpdateStatusDialog` 补齐 `usePlatformDefaultWidth = false` 与取消键初焦。
+- **渠道明文策略对齐**：`main`/`store` 的 `network_security_config.xml` 禁止明文 HTTP（与 `usesCleartextTraffic="false"` 一致），`sideload` 保持允许局域网明文 HTTP。
+- **TLS / 中继 / KeyStore 加固**：`NasHostnameVerifier` 严格校验 IPv4/IPv6 字面量格式（按策略保持公网 IP 字面量放宽）；`TrimMusicApi` 重定向拒绝 HTTPS→HTTP 降级、跳出中继域剥离鉴权头并用 `AtomicReference` 管理 `activeCall`；`SecureTokenStore` 同步 KeyStore 访问并在加密密钥失效时自动重建恢复。
+- **Jellyfin 探测、连接与恢复**：修正 `JellyfinConnector.probe()` 中 `catch (AppException)` 遮蔽网络失败的死代码；`connect()` 支持裸地址默认端口 `8096/8920` 并保留反代子路径；`JellyfinApi.execute()`/`executeBytes()` 补齐异常捕获、取消守卫与 `ApiRequestFailure`（恢复断网启动重试与 408/429 分类）；修复搜索双重偏移与 `TotalRecordCount`；移除直连白名单中的裸 `pcm`；`formatLrcTimestamp` 固定 `Locale.US`。
+- **播放内核与队列**：`insertNext()` 与非分页 `playQueue()` 按曲目唯一 ID 去重/移动，修复重复条目破坏随机播放及重启丢队列；`PlaybackService` 媒体键无头恢复同步恢复循环模式与控制权；`RoutingPlayer` 为单曲循环开放上下曲命令；修复 `controllerFuture` 泄漏、报错 `STATE_IDLE` 后切歌未 `prepare()`、`consecutiveDecodeFailures` 重置与 `TrackReportScheduler` 取消/异常处理；`PlaybackRehoming` 支持反代子路径与大小写不敏感；`PlaybackService.onConnect` 仅对本包暴露私有命令并异步清理旧缓存。
+- **数据层与模型**：修复 `boundedQueueWindow()` 尾部页 `selectedIndex` 越界；`AppPreferences.searchHistory` 改为 JSON 数组（兼容旧空格分隔）；收藏快照同步删除 `reconciliation.removals`、在失效时取消在途构建并校验代际号、加空页与页数上限；封面负缓存不再缓存瞬时网络失败；目录缓存固定 `activeBackend` 防跨源强转崩溃；`SessionRepository` 保存原始 `fnId` 支持车机局域网→中继无损重探且 `probeCache` 线程安全并设上限；Room 字节统计改 `CAST(payload AS BLOB)`、`PRAGMA` 迁至 IO 线程；`favoriteAt <= 0` 返回 null；`clearAllEvictableCaches` 同步清负缓存；`FnConnectSigner` 改用 `SecureRandom`；`AppException` 保留 `AppError.toString()`。
+- **歌词引擎**：修复 `LrclibLyricsSource` 覆盖写入时的字节计数漂移并加 `Mutex` + `System.nanoTime()` 串行限流；`LyricsMatchCoordinator` 快轮超时即短路深轮；`LyricsSdk`/`OnlineLyricsSources` 改用单遍实体解码（校验码点合法性、支持 `&apos;`/`&#x...;`、消除双重反转义）、加固 QRC 正则、过滤空译文行，并对 HTTP 响应与 zlib 解压加上限。
+- **触屏、遥控器焦点与主题对比度**：修复播放页 7 个控制按钮与全局 `TouchButton` 因 `pointerInput(onClick)` 频繁重启丢点击的问题；`ArtworkBitmapCache` 兜底非 `AppException` 防 UI 崩溃；`NowPlayingPresenter` 元数据补全就地更新不再重复取消重拉；`AuthenticatedApp` 会话状态键补全 `server.guid`；硬件 `Key.Back` 恢复分层关闭（队列 → 控制条 → 沉浸）；修复 `CreatePlaylistDialog`/`AddToPlaylistDialog`/`ImmersivePlayer`/`LoginActionButton`/`SourcePicker`/`SettingsScreen` 多处焦点陷阱；主登录页接入 `onProbe`；新增自动计算高对比度前景的 `FnColors.OnAccent`（全部 12 套主题 ≥ 4.5:1，含 `Ink`）。
+
+### 工程与 CI
+
+- CI 门禁补齐 `:core:model:test`、`:core:lyrics:test`、`:app:testStoreDebugUnitTest`、`:app:lintSideloadDebug`、`:app:lintStoreDebug` 及发布元数据脚本测试；修复 3 处既有 Lint 错误；同步更新 `README.md` 本地验证命令。
+- 新增 `.gitattributes` 锁定脚本与 Gradle wrapper 为 LF；更新 `third_party/accompanist-lyrics-ui/PROVENANCE.md` 本地改动说明；`verifyFlacDecoderArtifact` 校验 Media3 版本一致性。
+- 新增 `boundedQueueWindow` 尾页边界单测，并扩展 `ThemeContrastTest` 覆盖全部 12 套主题的 `OnAccent` 对比度。
+
 ## 2.6.8 - 2026-11-01
 
 （本段合并 2.6.2–2.6.7 的全部变更记录，来自历史版本的条目在末尾括注来源版本。）

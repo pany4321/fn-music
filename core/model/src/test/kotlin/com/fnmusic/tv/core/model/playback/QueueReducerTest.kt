@@ -229,6 +229,14 @@ class QueueReducerTest {
         assertEquals(listOf(4, 21), restored.state.segments.last().missingSourceOffsets())
     }
 
+    @Test fun `boundedQueueWindow always keeps selected tail track in bounds`() {
+        val items = (0 until 275).map { "track-$it" }
+        val window = boundedQueueWindow(items, selectedIndex = 270, maxSize = 250, pageSize = 50)
+        assertTrue(window.selectedIndex in window.items.indices)
+        assertEquals("track-270", window.items[window.selectedIndex])
+        assertEquals(270, window.startIndex + window.selectedIndex)
+    }
+
     private fun segment(
         page: Int,
         filteredOffsets: Set<Int> = emptySet(),

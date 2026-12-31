@@ -39,11 +39,22 @@ internal class TrackReportScheduler(
         }
     }
 
+    fun cancel() {
+        pending?.cancel()
+        pending = null
+    }
+
     private fun schedule(trackGuid: String) {
         pending?.cancel()
         pending = scope.launch {
             delay(delayMs)
-            report(trackGuid)
+            try {
+                report(trackGuid)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Reporting is best-effort and must never crash playback.
+            }
         }
     }
 }

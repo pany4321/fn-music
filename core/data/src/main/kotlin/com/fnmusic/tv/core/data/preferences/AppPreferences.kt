@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class AppPreferences(context: Context, private val localStore: LocalStore) {
     private val store = context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE)
@@ -57,19 +59,26 @@ class AppPreferences(context: Context, private val localStore: LocalStore) {
 
     // ---- 搜索历史：设备级、按账号命名空间隔离（不动数据库，避免 schema 迁移）----
 
-    fun searchHistory(namespace: String): List<String> =
-        store.getString(SEARCH_HISTORY_PREFIX + namespace, null)
-            ?.split(SEARCH_HISTORY_SEPARATOR)
-            ?.filter(String::isNotBlank)
-            .orEmpty()
+    fun searchHistory(namespace: String): List<String> {
+        val raw = store.getString(SEARCH_HISTORY_PREFIX + namespace, null) ?: return emptyList()
+        if (raw.trimStart().startsWith("[")) {
+            return runCatching { Json.decodeFromString<List<String>>(raw) }
+                .getOrNull()
+                ?.map(String::trim)
+                ?.filter(String::isNotBlank)
+                .orEmpty()
+        }
+        // Legacy space-delimited fallback.
+        return raw.split(SEARCH_HISTORY_SEPARATOR).filter(String::isNotBlank)
+    }
 
-    /** 记录一次有效搜索（点击结果时调用）：去重后置顶，最多保留 6 条。 */
+    /** 记录一次有效搜索（点击结果时调用）：去重后置顶，最多保留 5 条。 */
     fun recordSearch(namespace: String, query: String) {
         val trimmed = query.trim().take(MAX_SEARCH_HISTORY_LENGTH)
         if (trimmed.isBlank()) return
         val next = (listOf(trimmed) + searchHistory(namespace).filterNot { it.equals(trimmed, ignoreCase = true) })
             .take(MAX_SEARCH_HISTORY)
-        store.edit().putString(SEARCH_HISTORY_PREFIX + namespace, next.joinToString(SEARCH_HISTORY_SEPARATOR)).apply()
+        store.edit().putString(SEARCH_HISTORY_PREFIX + namespace, Json.encodeToString(next)).apply()
     }
 
     fun clearSearchHistory(namespace: String) {

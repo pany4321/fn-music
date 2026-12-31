@@ -210,24 +210,25 @@ internal fun AuthenticatedApp(
     // 会把用户甩回首页（"从哪里切换的就回不去了"）。改为保留栈，会话更换时
     // 只保留页级路由（详情路由指向旧源内容，全部作废），焦点由各页
     // focusedKey 恢复到入口锚点（切换音乐源/管理音乐源/添加音乐源按钮）。
+    val sessionKey = "${session.server.guid.value}:${session.user.guid.value}"
     var stack by remember { mutableStateOf(listOf<LibraryRoute>(LibraryRoute.Home)) }
-    LaunchedEffect(session.user.guid) {
+    LaunchedEffect(sessionKey) {
         stack = stack.filter {
             it == LibraryRoute.Home || it == LibraryRoute.My || it == LibraryRoute.Settings
         }.ifEmpty { listOf(LibraryRoute.Home) }
     }
-    var lastHomeBackAt by remember(session.user.guid) { mutableStateOf(0L) }
+    var lastHomeBackAt by remember(sessionKey) { mutableStateOf(0L) }
     // 最近播放的内容随每次播放变化，进入页面时递增触发整表刷新。
-    var recentContentTick by remember(session.user.guid) { mutableStateOf(0L) }
+    var recentContentTick by remember(sessionKey) { mutableStateOf(0L) }
     val route = stack.last()
     val context = LocalContext.current
     val stateHolder = rememberSaveableStateHolder()
     val retainedScope = rememberCoroutineScope()
-    val retainedState = remember(session.user.guid, retainedScope) {
+    val retainedState = remember(sessionKey, retainedScope) {
         LibraryRetainedStateStore(retainedScope)
     }
-    val routeStateLifecycle = remember(session.user.guid) { LibraryRouteStateLifecycle() }
-    val playerVisualContinuity = remember(session.user.guid) { PlayerVisualContinuity() }
+    val routeStateLifecycle = remember(sessionKey) { LibraryRouteStateLifecycle() }
+    val playerVisualContinuity = remember(sessionKey) { PlayerVisualContinuity() }
     val open: (LibraryRoute) -> Unit = { stack = stack + it }
     val root: (LibraryRoute) -> Unit = { stack = listOf(it) }
     val back: () -> Unit = { if (stack.size > 1) stack = stack.dropLast(1) }
@@ -3796,9 +3797,9 @@ private fun TrackCollection(
                         scale = dialogScale,
                         colors = ButtonDefaults.colors(
                             containerColor = FnColors.Coral,
-                            contentColor = FnColors.Text,
+                            contentColor = FnColors.OnAccent,
                             focusedContainerColor = FnColors.Coral,
-                            focusedContentColor = FnColors.Text,
+                            focusedContentColor = FnColors.OnAccent,
                         ),
                         contentPadding = PaddingValues(0.dp),
                     ) {
@@ -4391,9 +4392,9 @@ private fun DetailTrackRow(
                     containerColor = Color.Transparent,
                     contentColor = FnColors.Text.copy(alpha = 0.66f),
                     focusedContainerColor = FnColors.Coral,
-                    focusedContentColor = FnColors.Text,
+                    focusedContentColor = FnColors.OnAccent,
                     pressedContainerColor = FnColors.Coral,
-                    pressedContentColor = FnColors.Text,
+                    pressedContentColor = FnColors.OnAccent,
                 ),
                 border = ButtonDefaults.border(
                     border = Border(

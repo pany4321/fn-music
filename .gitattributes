@@ -1,0 +1,6 @@
+# Enforce LF line endings for shell scripts and Gradle wrapper used on Linux CI.
+* text=auto
+*.sh text eol=lf
+gradlew text eol=lf
+*.properties text eol=lf
+*.bat text eol=crlf

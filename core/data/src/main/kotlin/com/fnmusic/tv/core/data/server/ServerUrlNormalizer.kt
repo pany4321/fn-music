@@ -129,8 +129,58 @@ object ServerUrlNormalizer {
         return ServerUrlResult.Valid(NormalizedServer(origin, apiBase, schemeHttps))
     }
 
+    /**
+     * Jellyfin URL normalization preserving reverse-proxy subpaths (e.g. `https://host/jellyfin`).
+     * Bare hosts without an explicit port default to `8096`/`8920` (unless [defaultPort] overrides).
+     */
+    fun normalizeJellyfin(raw: String, useHttps: Boolean, defaultPort: Int? = null): ServerUrlResult {
+        val value = normalizeWide(raw.trim())
+        if (value.isEmpty()) return ServerUrlResult.Invalid(ServerUrlResult.Reason.Empty)
+        val explicitScheme = Regex("^[A-Za-z][A-Za-z0-9+.-]*://").find(value)?.value
+        if (explicitScheme != null && explicitScheme.lowercase() !in setOf("http://", "https://")) {
+            return ServerUrlResult.Invalid(ServerUrlResult.Reason.UnsupportedScheme)
+        }
+        val candidate = if (explicitScheme == null) "${if (useHttps) "https" else "http"}://$value" else value
+        val parsed = candidate.toHttpUrlOrNull()
+            ?: return ServerUrlResult.Invalid(ServerUrlResult.Reason.InvalidHost)
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            return ServerUrlResult.Invalid(ServerUrlResult.Reason.Credentials)
+        }
+        if (parsed.query != null || parsed.fragment != null) {
+            return ServerUrlResult.Invalid(ServerUrlResult.Reason.QueryOrFragment)
+        }
+        val schemeHttps = parsed.scheme == "https"
+        val hasExplicitPort = runCatching { URI(candidate).port >= 0 }.getOrDefault(false)
+        val portAdjusted = parsed.newBuilder()
+            .apply {
+                if (!hasExplicitPort) {
+                    port(
+                        when {
+                            defaultPort != null -> defaultPort
+                            schemeHttps && explicitScheme != null -> HTTPS_PORT
+                            explicitScheme == null && useHttps -> JELLYFIN_HTTPS_PORT
+                            explicitScheme != null -> HTTP_PORT
+                            else -> JELLYFIN_HTTP_PORT
+                        },
+                    )
+                }
+            }
+            .query(null)
+            .fragment(null)
+            .build()
+        val path = portAdjusted.encodedPath.trimEnd('/')
+        val baseUrl = if (path.isEmpty() || path == "/") {
+            portAdjusted.newBuilder().encodedPath("/").build()
+        } else {
+            portAdjusted.newBuilder().encodedPath("$path/").build()
+        }
+        return ServerUrlResult.Valid(NormalizedServer(baseUrl, baseUrl, schemeHttps))
+    }
+
     private const val DEFAULT_HTTP_PORT = 5666
     private const val DEFAULT_HTTPS_PORT = 5667
+    private const val JELLYFIN_HTTP_PORT = 8096
+    private const val JELLYFIN_HTTPS_PORT = 8920
     private const val HTTP_PORT = 80
     private const val HTTPS_PORT = 443
 }

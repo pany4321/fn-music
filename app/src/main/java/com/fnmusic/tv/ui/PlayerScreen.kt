@@ -1,6 +1,7 @@
 package com.fnmusic.tv.ui
 
 import android.graphics.Bitmap
+import androidx.core.graphics.get
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -345,8 +346,8 @@ internal fun ImmersivePlayer(
         canRetryPresentation = presentation.canRetry,
         playbackError = playback.error,
     )?.retry != null
-    LaunchedEffect(interactionEpoch, controlsVisible, queueVisible) {
-        if (controlsVisible && !queueVisible) {
+    LaunchedEffect(interactionEpoch, controlsVisible, queueVisible, addToPlaylistVisible) {
+        if (controlsVisible && !queueVisible && !addToPlaylistVisible) {
             delay(5_000)
             controlsVisible = false
         }
@@ -387,7 +388,14 @@ internal fun ImmersivePlayer(
                 chromeVisible = controlsVisible || queueVisible,
                 consumeBackKeyUp = consumeBackKeyUp,
                 setConsumeBackKeyUp = { consumeBackKeyUp = it },
-                onDismiss = ::dismissPlayerChrome,
+                onDismiss = {
+                    if (queueVisible) {
+                        queueVisible = false
+                        controlsVisible = true
+                    } else {
+                        dismissPlayerChrome()
+                    }
+                },
             )
             .revealPlayerChromeOnKey(
                 chromeVisible = controlsVisible,
@@ -573,6 +581,7 @@ internal fun ImmersivePlayer(
                 .size(53.dp)
                 .background(FnColors.ControlStrong.copy(alpha = 0.72f), CircleShape)
                 .border(0.5.dp, FnColors.FrameBorder, CircleShape)
+                .focusProperties { canFocus = false }
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
@@ -760,7 +769,7 @@ private fun PlayerMainContent(
             val x = (bitmap.width * 0.95f).toInt().coerceIn(0, bitmap.width - 1)
             var r = 0L; var g = 0L; var b = 0L; var n = 0
             for (y in 0 until bitmap.height step (bitmap.height / 24).coerceAtLeast(1)) {
-                val p = bitmap.getPixel(x, y)
+                val p = bitmap[x, y]
                 r += android.graphics.Color.red(p); g += android.graphics.Color.green(p); b += android.graphics.Color.blue(p)
                 n++
             }
@@ -927,12 +936,12 @@ private fun PlayerDetails(
     statusRetryFocus: FocusRequester,
     statusRetryReturnFocus: FocusRequester,
     onStatusInteraction: () -> Unit,
-    onSeekTo: (Long) -> Unit = {},
-    onLyricInteraction: () -> Unit = {},
     poster: Boolean,
     lyricsActiveColor: Color,
     controlsVisible: Boolean,
     modifier: Modifier = Modifier,
+    onSeekTo: (Long) -> Unit = {},
+    onLyricInteraction: () -> Unit = {},
 ) {
     Column(modifier) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1598,7 +1607,7 @@ private fun QueueCloseButton(onClose: () -> Unit) {
             .semantics { contentDescription = "关闭当前播放列表" },
         contentAlignment = Alignment.Center,
     ) {
-        Text("✕", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FnColors.Text)
+        Text("✕", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (focused) FnColors.OnAccent else FnColors.Text)
     }
 }
 
@@ -1703,12 +1712,12 @@ internal fun PlayerControlOverlay(
                         }
                         Key.DirectionDown -> {
                             onInteraction()
-                            playFocus.requestFocus()
+                            runCatching { playFocus.requestFocus() }
                             true
                         }
                         Key.DirectionUp -> {
                             onInteraction()
-                            if (statusRetryAvailable) statusRetryFocus.requestFocus()
+                            if (statusRetryAvailable) runCatching { statusRetryFocus.requestFocus() }
                             true
                         }
                         else -> false
@@ -1875,12 +1884,13 @@ private fun PlayerSideActionButton(
     onFocus: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val latestOnClick = rememberUpdatedState(onClick)
     // +25%：36×29 → 45×36；外层触摸区同步放宽，避免聚焦放大 ×1.1 时顶出边界。
     val buttonWidth = 45.dp
     Box(
         modifier
             .size(width = 54.dp, height = 48.dp)
-            .playerTouchTarget(onClick = onClick),
+            .playerTouchTarget(onClickState = latestOnClick),
         contentAlignment = Alignment.Center,
     ) {
         TvMaterialButton(
@@ -1927,17 +1937,17 @@ private fun PlayerSideActionButton(
     }
 }
 
-private fun Modifier.playerTouchTarget(enabled: Boolean = true, onClick: () -> Unit): Modifier =
+private fun Modifier.playerTouchTarget(enabled: Boolean = true, onClickState: State<() -> Unit>): Modifier =
     if (!enabled) {
         this
     } else {
-        pointerInput(onClick) {
+        pointerInput(enabled, onClickState) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 down.consume()
                 waitForUpOrCancellation(pass = PointerEventPass.Initial)?.let { up ->
                     up.consume()
-                    onClick()
+                    onClickState.value()
                 }
             }
         }
@@ -2100,8 +2110,9 @@ private fun PlayerTransportButton(
     onFocus: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val latestOnClick = rememberUpdatedState(onClick)
     Box(
-        Modifier.size(48.dp).playerTouchTarget(enabled, onClick),
+        Modifier.size(48.dp).playerTouchTarget(enabled, latestOnClick),
         contentAlignment = Alignment.Center,
     ) {
         TvMaterialButton(
@@ -2634,7 +2645,14 @@ internal fun AddToPlaylistDialog(
     var creatingBusy by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
     val addActionFocus = remember { FocusRequester() }
+    val closeActionFocus = remember { FocusRequester() }
     val rowFocuses = remember(playlists) { List(playlists.size) { FocusRequester() } }
+    LaunchedEffect(loading, playlists.isEmpty()) {
+        if (!loading && playlists.isEmpty()) {
+            yield()
+            runCatching { addActionFocus.requestFocus() }
+        }
+    }
 
 
     /** 新建歌单 → 直接把当前歌曲加进去；两步分开报告失败原因。 */
@@ -2730,10 +2748,10 @@ internal fun AddToPlaylistDialog(
                     modifier = Modifier
                         .size(48.dp)
                         .focusProperties {
-                            // 右上角“新建歌单”：左侧/下方都回到歌单列表，右与上取消，保证不逃逸。
+                            // 右上角“新建歌单”：左侧/下方回到歌单列表，右侧去关闭按钮，上方取消防逃逸。
                             left = rowFocuses.firstOrNull() ?: FocusRequester.Cancel
                             down = rowFocuses.firstOrNull() ?: FocusRequester.Cancel
-                            right = FocusRequester.Cancel
+                            right = closeActionFocus
                             up = FocusRequester.Cancel
                         }
                         .focusRequester(addActionFocus)
@@ -2766,7 +2784,8 @@ internal fun AddToPlaylistDialog(
                             down = rowFocuses.firstOrNull() ?: FocusRequester.Cancel
                             right = FocusRequester.Cancel
                             up = FocusRequester.Cancel
-                        },
+                        }
+                        .focusRequester(closeActionFocus),
                     shape = ButtonDefaults.shape(closeShape, closeShape, closeShape, closeShape, closeShape),
                     scale = ButtonDefaults.scale(focusedScale = 1.06f),
                     colors = ButtonDefaults.colors(
@@ -2969,9 +2988,10 @@ private fun CreatePlaylistDialog(
                 value = name,
                 onValueChange = { name = it.take(30) },
                 label = "歌单名称",
-                modifier = Modifier.fillMaxWidth().focusRequester(fieldFocus),
+                modifier = Modifier.fillMaxWidth(),
+                inputModifier = Modifier.focusRequester(fieldFocus),
                 placeholder = "输入歌单名称",
-                downFocus = confirmFocus,
+                downFocus = if (name.isNotBlank()) confirmFocus else cancelFocus,
             )
             error?.let {
                 Text(it, color = FnColors.Warning, fontSize = 14.sp, lineHeight = 18.sp)

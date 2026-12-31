@@ -175,7 +175,11 @@ val verifyFlacDecoderArtifact by tasks.registering {
     group = "verification"
     description = "Verifies the bundled Media3 libFLAC decoder artifact."
     inputs.files(flacDecoderAar, flacDecoderChecksum)
+    val expectedMedia3Version = libs.versions.media3.get()
     doLast {
+        check(flacDecoderAar.name.contains("media3-decoder-flac-$expectedMedia3Version-")) {
+            "Bundled FLAC decoder version mismatch: expected Media3 $expectedMedia3Version, got ${flacDecoderAar.name}"
+        }
         check(flacDecoderAar.isFile) { "Bundled FLAC decoder is missing: $flacDecoderAar" }
         check(flacDecoderChecksum.isFile) { "FLAC decoder checksum is missing: $flacDecoderChecksum" }
 

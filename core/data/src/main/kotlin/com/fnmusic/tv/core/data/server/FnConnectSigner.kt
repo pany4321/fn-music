@@ -1,10 +1,10 @@
 package com.fnmusic.tv.core.data.server
 
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlin.random.Random
 
 internal interface FnConnectCredentials {
     val isConfigured: Boolean
@@ -58,7 +58,7 @@ internal object GeneratedFnConnectCredentials : FnConnectCredentials {
 
 internal class FnConnectSigner(
     private val credentials: FnConnectCredentials = GeneratedFnConnectCredentials,
-    private val nonceProvider: () -> String = { Random.nextInt(100000, 1000000).toString() },
+    private val nonceProvider: () -> String = { (100_000 + SECURE_RANDOM.nextInt(900_000)).toString() },
     private val timestampProvider: () -> String = { System.currentTimeMillis().toString() },
 ) {
     fun authx(path: String, body: String): String? {
@@ -93,6 +93,7 @@ internal class FnConnectSigner(
     private companion object {
         const val MD5 = "MD5"
         val SEPARATOR = '_'.code.toByte()
+        val SECURE_RANDOM = SecureRandom()
     }
 }
 

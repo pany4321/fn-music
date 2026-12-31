@@ -133,7 +133,11 @@ internal fun SourceRow(
                 .semantics { contentDescription = "音乐源：${sourceTitle(entry)}" }
                 .focusProperties {
                     left = FocusRequester.Cancel
-                    right = if (onTest != null) focuses.test else focuses.delete
+                    right = when {
+                        onTest != null -> focuses.test
+                        onDelete != null -> focuses.delete
+                        else -> FocusRequester.Cancel
+                    }
                     up = above?.body ?: FocusRequester.Cancel
                     down = below?.body ?: bottomFocus ?: FocusRequester.Cancel
                 }
@@ -188,7 +192,7 @@ internal fun SourceRow(
                     .semantics { contentDescription = "测试音乐源：${sourceTitle(entry)}" }
                     .focusProperties {
                         left = focuses.body
-                        right = focuses.delete
+                        right = if (onDelete != null) focuses.delete else FocusRequester.Cancel
                         up = above?.test ?: FocusRequester.Cancel
                         down = below?.test ?: bottomFocus ?: FocusRequester.Cancel
                     }
@@ -325,8 +329,8 @@ internal fun SourcePickerDialog(
                                 .focusProperties {
                                     left = FocusRequester.Cancel
                                     right = FocusRequester.Cancel
-                                    up = rowFocuses.lastOrNull()?.body
-                                        ?: recentFocuses.getOrNull(index - 1)
+                                    up = recentFocuses.getOrNull(index - 1)
+                                        ?: rowFocuses.lastOrNull()?.body
                                         ?: FocusRequester.Cancel
                                     down = recentFocuses.getOrNull(index + 1) ?: bottomFocus
                                 }

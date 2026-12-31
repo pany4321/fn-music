@@ -85,9 +85,16 @@ internal class RoutingPlayer(
         super.removeListener(listener)
     }
 
+    private fun canWrapSingleRepeat(): Boolean =
+        PlaybackTransportBridge.ownership() == PlaybackTransportOwnership.Normal &&
+            delegate.repeatMode == Player.REPEAT_MODE_ONE &&
+            delegate.mediaItemCount > 1
+
     override fun getAvailableCommands(): Player.Commands {
         val commands = delegate.availableCommands
-        if (PlaybackTransportBridge.ownership() != PlaybackTransportOwnership.Roam) return commands
+        if (PlaybackTransportBridge.ownership() != PlaybackTransportOwnership.Roam && !canWrapSingleRepeat()) {
+            return commands
+        }
         return Player.Commands.Builder()
             .addAll(commands)
             .addAll(
@@ -100,14 +107,24 @@ internal class RoutingPlayer(
     }
 
     override fun isCommandAvailable(command: Int): Boolean =
-        if (PlaybackTransportBridge.ownership() == PlaybackTransportOwnership.Roam && command in ROAM_COMMANDS) true
-        else delegate.isCommandAvailable(command)
+        if (
+            (PlaybackTransportBridge.ownership() == PlaybackTransportOwnership.Roam || canWrapSingleRepeat()) &&
+            command in ROAM_COMMANDS
+        ) {
+            true
+        } else {
+            delegate.isCommandAvailable(command)
+        }
 
     override fun hasNextMediaItem(): Boolean =
-        PlaybackTransportBridge.ownership() == PlaybackTransportOwnership.Roam || delegate.hasNextMediaItem()
+        PlaybackTransportBridge.ownership() == PlaybackTransportOwnership.Roam ||
+            canWrapSingleRepeat() ||
+            delegate.hasNextMediaItem()
 
     override fun hasPreviousMediaItem(): Boolean =
-        PlaybackTransportBridge.ownership() == PlaybackTransportOwnership.Roam || delegate.hasPreviousMediaItem()
+        PlaybackTransportBridge.ownership() == PlaybackTransportOwnership.Roam ||
+            canWrapSingleRepeat() ||
+            delegate.hasPreviousMediaItem()
 
     override fun seekToNextMediaItem() = routeNext()
 

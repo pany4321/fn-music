@@ -88,7 +88,7 @@ private fun SyncedLyrics.alignSidecar(
     sidecar: SyncedLyrics,
     merge: (ISyncedLine, String) -> ISyncedLine,
 ): List<ISyncedLine> {
-    val available = sidecar.lines.indices.toMutableSet()
+    val available = sidecar.lines.indices.filter { sidecar.lines[it].lyricText().isNotBlank() }.toMutableSet()
     return lines.map { original ->
         val matchIndex = available.asSequence()
             .minWithOrNull(compareBy<Int> { abs(sidecar.lines[it].start - original.start) }.thenBy { it })
@@ -152,7 +152,7 @@ private fun stripJapaneseAnnotations(value: String): String = JAPANESE_ANNOTATIO
 
 object QqQrcParser : ILyricsParser {
     private val xmlContent = Regex(
-        """<Lyric_1\b[^>]*\bLyricContent=\"(.*?)\"\s*/>""",
+        """<Lyric_1\b[^>]*\bLyricContent="([^"]*)"[^>]*/>""",
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
     )
     private val linePattern = Regex("""^\[(\d+),(\d+)](.*)$""")
@@ -209,18 +209,28 @@ object QqQrcParser : ILyricsParser {
         ?: value
 }
 
-private fun decodeXml(value: String): String = value
-    .replace("&#10;", "\n")
-    .replace("&#13;", "\r")
-    .replace("&quot;", "\"")
-    .replace("&apos;", "'")
-    .replace("&lt;", "<")
-    .replace("&gt;", ">")
-    .replace("&amp;", "&")
-    .replace(HTML_ENTITY) { match ->
-        match.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) }.orEmpty()
+private fun decodeXml(value: String): String = XML_ENTITY.replace(value) { match ->
+    when (val entity = match.groupValues[1]) {
+        "amp" -> "&"
+        "lt" -> "<"
+        "gt" -> ">"
+        "quot" -> "\""
+        "apos" -> "'"
+        else -> {
+            val codePoint = when {
+                entity.startsWith("#x", ignoreCase = true) -> entity.substring(2).toIntOrNull(16)
+                entity.startsWith("#") -> entity.substring(1).toIntOrNull(10)
+                else -> null
+            }
+            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+                String(Character.toChars(codePoint))
+            } else {
+                match.value
+            }
+        }
     }
+}
 
-private val HTML_ENTITY = Regex("&#(\\d+);")
+private val XML_ENTITY = Regex("&(#x?[0-9a-fA-F]+|[a-zA-Z]+);")
 private val JAPANESE_ANNOTATION = Regex("""[（(][\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9fー・･\s]+[）)]""")
 private const val MAX_SIDECAR_DELTA_MS = 1_500

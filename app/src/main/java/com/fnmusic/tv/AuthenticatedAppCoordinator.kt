@@ -21,6 +21,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal interface AuthenticatedAppActions {
@@ -71,6 +73,8 @@ internal class AuthenticatedAppCoordinator(
     private val networkRestoreMonitor: NetworkRestoreMonitor,
 ) : AuthenticatedAppActions {
     private val started = AtomicBoolean(false)
+    private val accountSwitchInProgress = AtomicBoolean(false)
+    private val restoreMutex = Mutex()
     private var restoreJob: Job? = null
 
     fun start() {
@@ -97,7 +101,9 @@ internal class AuthenticatedAppCoordinator(
                             musicRepository.applyArtworkBudget()
                             boundNamespace = namespace
                         }
-                        playbackController.configure(sessionRepository.playbackAuth())
+                        if (!accountSwitchInProgress.get()) {
+                            playbackController.configure(sessionRepository.playbackAuth())
+                        }
                     }
 
                     is SessionState.SignedOut -> {
@@ -134,13 +140,17 @@ internal class AuthenticatedAppCoordinator(
     }
 
     override suspend fun retrySessionRestore() {
-        restoreJob?.cancelAndJoin()
-        launchSessionRestore()
+        restoreMutex.withLock {
+            restoreJob?.cancelAndJoin()
+            launchSessionRestore()
+        }
     }
 
     override suspend fun showLogin() {
-        restoreJob?.cancelAndJoin()
-        sessionRepository.showLogin()
+        restoreMutex.withLock {
+            restoreJob?.cancelAndJoin()
+            sessionRepository.showLogin()
+        }
     }
 
     override suspend fun switchAccount() {
@@ -184,10 +194,15 @@ internal class AuthenticatedAppCoordinator(
         kind: ServerKind?,
     ): String {
         val departingNamespace = runCatching { sessionRepository.cacheNamespace() }.getOrNull()
-        // kind 一定要带上：用户在"音乐源"里显式选的类型不能退化成自动探测。
-        sessionRepository.login(server, useHttps, username, password, remember, accessCode, kind)
-        completeAccountSwitch(departingNamespace)
-        return connectedServerName()
+        accountSwitchInProgress.set(true)
+        try {
+            // kind 一定要带上：用户在"音乐源"里显式选的类型不能退化成自动探测。
+            sessionRepository.login(server, useHttps, username, password, remember, accessCode, kind)
+            completeAccountSwitch(departingNamespace)
+            return connectedServerName()
+        } finally {
+            accountSwitchInProgress.set(false)
+        }
     }
 
     override suspend fun switchAccountWithHistory(
@@ -196,16 +211,21 @@ internal class AuthenticatedAppCoordinator(
         remember: Boolean,
     ): String {
         val departingNamespace = runCatching { sessionRepository.cacheNamespace() }.getOrNull()
-        sessionRepository.loginWithHistory(profileId, accessCode, remember)
-        completeAccountSwitch(departingNamespace)
-        return connectedServerName()
+        accountSwitchInProgress.set(true)
+        try {
+            sessionRepository.loginWithHistory(profileId, accessCode, remember)
+            completeAccountSwitch(departingNamespace)
+            return connectedServerName()
+        } finally {
+            accountSwitchInProgress.set(false)
+        }
     }
 
     private fun connectedServerName(): String =
         (sessionRepository.state.value as? SessionState.SignedIn)?.server?.name.orEmpty()
 
     private suspend fun completeAccountSwitch(departingNamespace: String?) {
-        runCatching { playbackController.clearSessionDurably() }
+        runCatching { playbackController.clearSessionDurably(expectedNamespace = departingNamespace) }
         artworkBitmapCache.clear()
         val currentNamespace = runCatching { sessionRepository.cacheNamespace() }.getOrNull()
         departingNamespace
@@ -213,6 +233,9 @@ internal class AuthenticatedAppCoordinator(
             ?.let { namespace ->
                 runCatching { musicRepository.invalidateNamespace(namespace, includeEssential = false) }
             }
+        if (sessionRepository.state.value is SessionState.SignedIn) {
+            playbackController.configure(sessionRepository.playbackAuth())
+        }
         nowPlayingPresenter.refreshCurrentPresentation()
     }
 

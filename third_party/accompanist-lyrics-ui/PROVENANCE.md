@@ -9,7 +9,10 @@
 - Local adaptations: converted the upstream Kotlin Multiplatform common source set into an Android
   library source set, merged the common `expect` string declarations with the pinned Android
   `actual` implementation in `utils/String.kt`, replaced the remote Gaze dependency with the
-  sibling `:third_party:gaze-capsule` project, and set `minSdk = 23`. Public package names and
-  lyrics composable APIs are unchanged.
+  sibling `:third_party:gaze-capsule` project, and set `minSdk = 23`. Public package names remain
+  unchanged, but several lyrics composable APIs and behaviors have been extended locally for TV/car
+  usage (e.g. `activeTextColor`, `horizontalScrollWhenActive`, `autoScrollResumeDelayMs`,
+  `onLineFocusedByScroll`, `onResumeAutoScroll`, `isActive`, `currentPositionMs`, dynamic
+  marquee/dwell scrolling). Audit all local diffs carefully before any upstream refresh.
 
 Refresh this directory only together with this revision and an updated copy-scope/adaptation note.

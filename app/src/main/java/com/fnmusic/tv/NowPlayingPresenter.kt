@@ -176,19 +176,32 @@ class NowPlayingPresenter private constructor(
 
     fun refreshCurrentPresentation(): Boolean {
         val identity = currentIdentity() ?: return false
-        transitionTo(identity, currentPlayerStyle())
+        transitionTo(identity, currentPlayerStyle(), force = true)
         return true
     }
 
     private fun transitionTo(
         identity: NowPlayingIdentity?,
         playerStyle: PlayerStyle,
+        force: Boolean = false,
     ) {
         val previousPresentation: Job?
         val previousLyrics: Job?
         val previousRetry: Job?
         val token: PresentationToken?
         synchronized(lock) {
+            val existing = activeToken
+            if (
+                !force &&
+                existing != null &&
+                identity != null &&
+                existing.key == identity.presentationKey() &&
+                existing.playerStyle == playerStyle
+            ) {
+                activeToken = existing.copy(identity = identity)
+                _state.value = _state.value?.copy(identity = identity)
+                return
+            }
             previousPresentation = presentationJob
             previousLyrics = lyricsJob
             previousRetry = retryJob

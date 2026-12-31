@@ -74,7 +74,20 @@ class OkHttpLyricsHttpClient(
                                         retryAfterMs = it.retryAfterMs(),
                                     )
                                 }
-                                it.body.string()
+                                val bodyBytes = it.body.byteStream().use { input ->
+                                    val output = java.io.ByteArrayOutputStream()
+                                    val buffer = ByteArray(8192)
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read < 0) break
+                                        if (output.size() + read > MAX_RESPONSE_BYTES) {
+                                            throw LyricsPayloadException("Lyrics response exceeds size limit")
+                                        }
+                                        output.write(buffer, 0, read)
+                                    }
+                                    output.toByteArray()
+                                }
+                                bodyBytes.toString(Charsets.UTF_8)
                             }
                         }
                         if (!continuation.isActive) return
@@ -86,6 +99,7 @@ class OkHttpLyricsHttpClient(
 
     private companion object {
         const val USER_AGENT = "MusicDock/1.0 (https://github.com/pany4321/fn-music)"
+        const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
     }
 }
 

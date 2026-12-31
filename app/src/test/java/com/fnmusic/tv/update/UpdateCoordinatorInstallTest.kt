@@ -120,6 +120,7 @@ class UpdateCoordinatorInstallTest {
         verifier = UpdateApkVerifier { file, _ -> file },
         installer = installer,
         canRequestPackageInstalls = { permissionGranted },
+        ioDispatcher = Dispatchers.Unconfined,
     )
 
     private fun makeUpdateAvailable(coordinator: UpdateCoordinator) {
@@ -139,7 +140,9 @@ class UpdateCoordinatorInstallTest {
             notes = "test",
             apkUrl = "https://updates.example.com/test.apk",
             apkSize = 3,
-            apkSha256 = "0".repeat(64),
+            apkSha256 = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(byteArrayOf(1, 2, 3))
+                .joinToString("") { "%02x".format(it) },
         )
     }
 }

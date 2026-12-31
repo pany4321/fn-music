@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,11 +50,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fnmusic.tv.BuildConfig
 import com.fnmusic.tv.update.UpdateController
 import com.fnmusic.tv.update.UpdateManifest
 import com.fnmusic.tv.update.UpdateUiState
 import kotlinx.coroutines.launch
+
+@Composable
+internal fun UpdateDialogHost(controller: UpdateController) {
+    val state by controller.state.collectAsStateWithLifecycle()
+    UpdateDialogHost(state, controller)
+}
 
 @Composable
 internal fun UpdateDialogHost(state: UpdateUiState, controller: UpdateController) {
@@ -432,10 +441,14 @@ private fun UpdateProgressDialog(
     progressText: String,
     onCancel: () -> Unit,
 ) {
+    val cancelFocus = remember { FocusRequester() }
     BackHandler(onBack = onCancel)
-    Dialog(onDismissRequest = onCancel) {
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Column(
-            Modifier.width(620.dp).background(FnColors.Surface, RoundedCornerShape(22.dp))
+            Modifier.widthIn(max = 620.dp).fillMaxWidth(0.9f).background(FnColors.Surface, RoundedCornerShape(22.dp))
                 .border(1.dp, FnColors.Hairline, RoundedCornerShape(22.dp)).padding(38.dp),
         ) {
             Text(title, fontSize = 25.sp, fontWeight = FontWeight.Bold)
@@ -451,7 +464,11 @@ private fun UpdateProgressDialog(
             Spacer(Modifier.height(10.dp))
             Text(progressText, color = FnColors.Muted, fontSize = 16.sp)
             Spacer(Modifier.height(24.dp))
-            Button(onClick = onCancel) { Text("取消") }
+            Button(
+                onClick = onCancel,
+                modifier = Modifier.focusRequester(cancelFocus),
+            ) { Text("取消") }
+            LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
         }
     }
 }
@@ -469,9 +486,12 @@ private fun UpdateStatusDialog(
     val secondFocus = remember { FocusRequester() }
     val dismiss = onSecondary ?: onPrimary
     if (dismiss != null) BackHandler(onBack = dismiss)
-    Dialog(onDismissRequest = { dismiss?.invoke() }) {
+    Dialog(
+        onDismissRequest = { dismiss?.invoke() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Column(
-            Modifier.width(590.dp).background(FnColors.Surface, RoundedCornerShape(22.dp))
+            Modifier.widthIn(max = 590.dp).fillMaxWidth(0.9f).background(FnColors.Surface, RoundedCornerShape(22.dp))
                 .border(1.dp, FnColors.Hairline, RoundedCornerShape(22.dp)).padding(38.dp),
         ) {
             Text(title, fontSize = 25.sp, fontWeight = FontWeight.Bold)
@@ -504,7 +524,7 @@ private fun updateButtonColors() = ButtonDefaults.colors(
     containerColor = FnColors.Hairline,
     contentColor = FnColors.Text,
     focusedContainerColor = FnColors.Coral,
-    focusedContentColor = Color.White,
+    focusedContentColor = FnColors.OnAccent,
 )
 
 private fun formatUpdateBytes(bytes: Long): String = if (bytes >= 1024L * 1024L) {

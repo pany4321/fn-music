@@ -980,6 +980,9 @@ object FnColors {
         private set
     var InkOnWarning by mutableStateOf(Color(0xFF17201E))
         private set
+    /** 高对比度强调色前景（墨白/抹茶/铅灰青/摩卡等浅强调色下自动切为深色字）。 */
+    var OnAccent by mutableStateOf(Color(0xFF141618))
+        private set
     var DecorA by mutableStateOf(Color(0xFF141719))
         private set
     var DecorB by mutableStateOf(Color(0xFF131617))
@@ -1042,6 +1045,11 @@ object FnColors {
         AccentSoftFocused = colors.accentSoftFocused
         Disabled = colors.disabled
         InkOnWarning = colors.inkOnWarning
+        OnAccent = if (contrastRatio(colors.background, colors.accent) >= contrastRatio(colors.text, colors.accent)) {
+            colors.background
+        } else {
+            colors.text
+        }
         DecorA = colors.decorA
         DecorB = colors.decorB
         PillBackground = colors.pillBackground

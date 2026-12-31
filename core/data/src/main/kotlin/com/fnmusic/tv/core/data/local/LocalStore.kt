@@ -58,7 +58,10 @@ class LocalStore(context: Context, val database: AppDatabase = AppDatabase.creat
         if (last != null && nowMs - last < TOUCH_THROTTLE_MS) return
         recentTouches[key] = nowMs
         if (recentTouches.size > 2048) {
-            recentTouches.entries.removeIf { nowMs - it.value > TOUCH_THROTTLE_MS }
+            val iterator = recentTouches.entries.iterator()
+            while (iterator.hasNext()) {
+                if (nowMs - iterator.next().value > TOUCH_THROTTLE_MS) iterator.remove()
+            }
         }
         touch()
     }
@@ -71,6 +74,10 @@ class LocalStore(context: Context, val database: AppDatabase = AppDatabase.creat
     suspend fun savePage(entity: CachedPageEntity) {
         dao.upsertPage(entity)
         recordEvictableWrite(entity.payload)
+    }
+
+    suspend fun deletePages(namespace: String, sourceKey: String) {
+        dao.deletePagesBySource(namespace, sourceKey)
     }
 
     suspend fun lyric(namespace: String, trackGuid: String): CachedLyricEntity? =
@@ -101,6 +108,10 @@ class LocalStore(context: Context, val database: AppDatabase = AppDatabase.creat
         recordEvictableWrite(entity.payload)
     }
 
+    suspend fun deleteIndex(namespace: String, key: String) {
+        dao.deleteIndexByKey(namespace, key)
+    }
+
     /** 收藏时间批量写入（收藏成功/首次对账回填），同 guid 覆盖即"重复收藏刷新时间"。 */
     suspend fun recordFavoriteTimes(namespace: String, times: Map<String, Long>) {
         if (times.isEmpty()) return
@@ -114,6 +125,13 @@ class LocalStore(context: Context, val database: AppDatabase = AppDatabase.creat
 
     suspend fun deleteFavoriteTime(namespace: String, trackGuid: String) {
         dao.deleteFavoriteTime(namespace, trackGuid)
+    }
+
+    suspend fun deleteFavoriteTimes(namespace: String, trackGuids: Collection<String>) {
+        if (trackGuids.isEmpty()) return
+        trackGuids.chunked(500).forEach { chunk ->
+            dao.deleteFavoriteTimesByGuids(namespace, chunk)
+        }
     }
 
     suspend fun clearNamespace(namespace: String, includeEssential: Boolean) = budgetMutex.withLock {
@@ -212,13 +230,13 @@ class LocalStore(context: Context, val database: AppDatabase = AppDatabase.creat
 
     private suspend fun totalPayloadBytes(): Long = dao.totalPayloadBytes()
 
-    private fun checkpoint() {
+    private suspend fun checkpoint() = withContext(Dispatchers.IO) {
         database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
     }
 
-    private fun reclaimSpace() {
+    private suspend fun reclaimSpace() = withContext(Dispatchers.IO) {
         spaceReclaimCount += 1
-        checkpoint()
+        database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
         database.openHelper.writableDatabase.query("PRAGMA incremental_vacuum(1024)").close()
     }
 

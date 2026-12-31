@@ -268,8 +268,11 @@ internal class JellyfinConnector(
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: AppException) {
-                // HTTP 层失败（404 等）：服务器可达但不是 Jellyfin——与网络失败区分
-                reachedServer = true
+                // Only HTTP-level responses (with statusCode) prove reachability;
+                // transport failures (IOException wrapped as AppException) have statusCode == null.
+                if ((cause.cause as? com.fnmusic.tv.core.data.api.ApiRequestFailure)?.statusCode != null) {
+                    reachedServer = true
+                }
             } catch (cause: IOException) {
                 // 网络层失败（超时/连接被拒/TLS）：换下一个 origin 继续试
             }
@@ -285,12 +288,26 @@ internal class JellyfinConnector(
 
     override suspend fun connect(request: ConnectRequest): ServerConnection {
         val client = clientFactory()
-        val normalized = (ServerUrlNormalizer.normalize(request.input, request.useHttps) as? ServerUrlResult.Valid)?.server
-            ?: throw AppException(AppError.Unknown("invalid_server"))
-        val api = JellyfinApi(normalized.origin, client, deviceId, tokenProvider = tokenProvider)
-        val identity = publicIdentity(normalized.origin, client)
-            ?: throw AppException(AppError.Unknown("not_jellyfin"))
-        return ServerConnection.Jellyfin(normalized, identity, api, userId = "")
+        val candidates = jellyfinCandidates(request.input, request.useHttps)
+        if (candidates.isEmpty()) throw AppException(AppError.Unknown("invalid_server"))
+        var lastError: AppException? = null
+        var sawNonJellyfin = false
+        for (normalized in candidates) {
+            try {
+                val api = JellyfinApi(normalized.origin, client, deviceId, tokenProvider = tokenProvider)
+                val identity = publicIdentity(normalized.origin, client)
+                if (identity != null) {
+                    return ServerConnection.Jellyfin(normalized, identity, api, userId = "")
+                }
+                sawNonJellyfin = true
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: AppException) {
+                lastError = cause
+            }
+        }
+        if (sawNonJellyfin) throw AppException(AppError.Unknown("not_jellyfin"))
+        throw lastError ?: AppException(AppError.NetworkUnavailable)
     }
 
     override suspend fun login(
@@ -350,17 +367,24 @@ internal class JellyfinConnector(
         )
     }
 
-    private fun probeOrigins(input: String, useHttps: Boolean): List<HttpUrl> {
-        val normalized = (ServerUrlNormalizer.normalize(input, useHttps) as? ServerUrlResult.Valid)?.server
+    private fun jellyfinCandidates(input: String, useHttps: Boolean): List<NormalizedServer> {
+        val primary = (ServerUrlNormalizer.normalizeJellyfin(input, useHttps) as? ServerUrlResult.Valid)?.server
             ?: return emptyList()
-        val origins = mutableListOf(normalized.origin)
+        val result = mutableListOf(primary)
         if (!ServerUrlNormalizer.hasExplicitPort(input)) {
-            origins += normalized.origin.newBuilder()
-                .port(if (useHttps) JELLYFIN_HTTPS_PORT else JELLYFIN_HTTP_PORT)
-                .build()
+            val altPort = if (primary.useHttps) JELLYFIN_HTTPS_PORT else JELLYFIN_HTTP_PORT
+            if (primary.origin.port != altPort) {
+                result += primary.copy(
+                    origin = primary.origin.newBuilder().port(altPort).build(),
+                    apiBase = primary.apiBase.newBuilder().port(altPort).build(),
+                )
+            }
         }
-        return origins
+        return result
     }
+
+    private fun probeOrigins(input: String, useHttps: Boolean): List<HttpUrl> =
+        jellyfinCandidates(input, useHttps).map { it.origin }
 
     private companion object {
         const val JELLYFIN_HTTP_PORT = 8096

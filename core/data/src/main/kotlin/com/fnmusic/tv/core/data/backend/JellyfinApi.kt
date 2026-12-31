@@ -2,6 +2,8 @@ package com.fnmusic.tv.core.data.backend
 
 import android.util.Log
 import com.fnmusic.tv.core.data.api.ApiDecoder
+import com.fnmusic.tv.core.data.api.ApiRequestFailure
+import com.fnmusic.tv.core.data.api.formatIso8601Utc
 import com.fnmusic.tv.core.model.AppError
 import com.fnmusic.tv.core.model.AppException
 import java.io.IOException
@@ -221,7 +223,7 @@ internal class JellyfinApi(
         // 实测（bignas 服务器）：不带 datePlayed 的裸标记返回 200 但不刷新 LastPlayedDate，
         // 最近播放（DatePlayed 排序）因此纹丝不动——必须显式携带本次播放时间。
         // 每次播放都发当前时间：服务端按曲目去重，重复播放只刷新时间、不产生重复历史。
-        val playedAt = java.time.format.DateTimeFormatter.ISO_INSTANT.format(java.time.Instant.now())
+        val playedAt = formatIso8601Utc(System.currentTimeMillis())
         val request = Request.Builder()
             .url(
                 url("Users/${uid(userId)}/PlayedItems/$itemId").newBuilder()
@@ -455,29 +457,50 @@ internal class JellyfinApi(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     Log.w(TAG, "IO ${call.request().method} ${call.request().url.encodedPath}: ${e.javaClass.simpleName} ${e.message}")
-                    if (continuation.isCancelled) return
+                    if (!continuation.isActive) return
                     continuation.resumeWithException(
-                        AppException(AppError.NetworkUnavailable),
+                        AppException(AppError.NetworkUnavailable, ApiRequestFailure(retryable = true, cause = e)),
                     )
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        val text = it.body?.string().orEmpty()
-                        if (it.isSuccessful) {
-                            continuation.resume(text)
-                        } else {
-                            // 只记路径与状态，不记查询串（避免把令牌写进日志）。
-                            Log.w(
-                                TAG,
-                                "HTTP ${it.code} ${call.request().method} ${call.request().url.encodedPath}: " +
-                                    text.take(200),
-                            )
-                            continuation.resumeWithException(
-                                AppException(classify(it.code, text)),
-                            )
+                    val result = runCatching {
+                        response.use {
+                            val text = it.body?.string().orEmpty()
+                            if (it.isSuccessful) {
+                                text
+                            } else {
+                                // 只记路径与状态，不记查询串（避免把令牌写进日志）。
+                                Log.w(
+                                    TAG,
+                                    "HTTP ${it.code} ${call.request().method} ${call.request().url.encodedPath}: " +
+                                        text.take(200),
+                                )
+                                throw AppException(
+                                    classify(it.code, text),
+                                    ApiRequestFailure(
+                                        retryable = it.code == 408 || it.code == 429 || it.code in 500..599,
+                                        statusCode = it.code,
+                                    ),
+                                )
+                            }
                         }
                     }
+                    if (!continuation.isActive) return
+                    result.fold(
+                        onSuccess = continuation::resume,
+                        onFailure = { error ->
+                            val mapped = when (error) {
+                                is AppException -> error
+                                is IOException -> AppException(
+                                    AppError.NetworkUnavailable,
+                                    ApiRequestFailure(retryable = true, cause = error),
+                                )
+                                else -> error
+                            }
+                            continuation.resumeWithException(mapped)
+                        },
+                    )
                 }
             })
         }
@@ -489,22 +512,43 @@ internal class JellyfinApi(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     Log.w(TAG, "IO ${call.request().method} ${call.request().url.encodedPath}: ${e.javaClass.simpleName} ${e.message}")
-                    if (continuation.isCancelled) return
+                    if (!continuation.isActive) return
                     continuation.resumeWithException(
-                        AppException(AppError.NetworkUnavailable),
+                        AppException(AppError.NetworkUnavailable, ApiRequestFailure(retryable = true, cause = e)),
                     )
                 }
 
                 override fun onResponse(call: Call, response: Response) {
                     val result = runCatching {
                         response.use {
-                            if (!it.isSuccessful) throw AppException(classify(it.code, ""))
+                            if (!it.isSuccessful) {
+                                throw AppException(
+                                    classify(it.code, ""),
+                                    ApiRequestFailure(
+                                        retryable = it.code == 408 || it.code == 429 || it.code in 500..599,
+                                        statusCode = it.code,
+                                    ),
+                                )
+                            }
                             it.body?.bytes()?.takeIf(ByteArray::isNotEmpty)
                                 ?: throw AppException(AppError.Empty)
                         }
                     }
                     if (!continuation.isActive) return
-                    result.fold(continuation::resume, continuation::resumeWithException)
+                    result.fold(
+                        onSuccess = continuation::resume,
+                        onFailure = { error ->
+                            val mapped = when (error) {
+                                is AppException -> error
+                                is IOException -> AppException(
+                                    AppError.NetworkUnavailable,
+                                    ApiRequestFailure(retryable = true, cause = error),
+                                )
+                                else -> error
+                            }
+                            continuation.resumeWithException(mapped)
+                        },
+                    )
                 }
             })
         }
@@ -515,7 +559,7 @@ internal class JellyfinApi(
         401 -> AppError.Unauthenticated
         403 -> AppError.Unknown("jellyfin_forbidden")
         404 -> AppError.NotFound
-        in 500..599 -> AppError.NetworkUnavailable
+        408, 429, in 500..599 -> AppError.NetworkUnavailable
         else -> AppError.Unknown("jellyfin_http_$status")
     }
 

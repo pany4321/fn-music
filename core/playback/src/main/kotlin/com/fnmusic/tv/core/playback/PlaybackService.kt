@@ -1,6 +1,9 @@
 package com.fnmusic.tv.core.playback
 
 import android.content.Context
+import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -19,6 +22,7 @@ import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import com.fnmusic.tv.core.model.playback.mapping
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -87,14 +91,18 @@ internal fun deleteLegacyAudioCache(cacheDirectory: File): Boolean = runCatching
     // NIO attribute check instead of the historical canonical-vs-absolute
     // heuristic: Windows canonicalization never resolves symlinks, so the old
     // branch could not fire there and deleteRecursively traversed the target.
-    val isSymbolicLink = Files.readAttributes(
-        legacyCache.toPath(),
-        BasicFileAttributes::class.java,
-        LinkOption.NOFOLLOW_LINKS,
-    ).isSymbolicLink
+    val isSymbolicLink = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Files.readAttributes(
+            legacyCache.toPath(),
+            BasicFileAttributes::class.java,
+            LinkOption.NOFOLLOW_LINKS,
+        ).isSymbolicLink
+    } else {
+        OsConstants.S_ISLNK(Os.lstat(legacyCache.path).st_mode)
+    }
     if (isSymbolicLink) {
         // Unlink only the entry — never traverse its target.
-        return@runCatching Files.deleteIfExists(legacyCache.toPath())
+        return@runCatching legacyCache.delete()
     }
     legacyCache.deleteRecursively()
 }.getOrDefault(false)
@@ -112,8 +120,10 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!deleteLegacyAudioCache(cacheDir)) {
-            Log.w(TAG, "Unable to delete legacy audio cache")
+        resumptionScope.launch {
+            if (!deleteLegacyAudioCache(cacheDir)) {
+                Log.w(TAG, "Unable to delete legacy audio cache")
+            }
         }
         val audioAttributes = AudioAttributes.Builder()
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -134,13 +144,15 @@ class PlaybackService : MediaSessionService() {
         player = exoPlayer
         mediaSession = MediaSession.Builder(this, RoutingPlayer(exoPlayer))            .setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-                    val available = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                        .add(PlaybackCommands.ConfigureAuthCommand)
-                        .add(PlaybackCommands.ClearAuthCommand)
-                        .add(PlaybackCommands.SetShuffleOrderCommand)
-                        .build()
+                    val builder = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    if (controller.packageName == packageName) {
+                        builder
+                            .add(PlaybackCommands.ConfigureAuthCommand)
+                            .add(PlaybackCommands.ClearAuthCommand)
+                            .add(PlaybackCommands.SetShuffleOrderCommand)
+                    }
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(available)
+                        .setAvailableSessionCommands(builder.build())
                         .build()
                 }
 
@@ -231,6 +243,20 @@ class PlaybackService : MediaSessionService() {
                     return@launch
                 }
                 httpFactory.setDefaultRequestProperties(data.headers)
+                val targetPlayer = player
+                if (targetPlayer != null) {
+                    val targetRepeatMode = when (snapshot.mode.mapping.repeatBehavior) {
+                        com.fnmusic.tv.core.model.playback.RepeatBehavior.Off -> androidx.media3.common.Player.REPEAT_MODE_OFF
+                        com.fnmusic.tv.core.model.playback.RepeatBehavior.One -> androidx.media3.common.Player.REPEAT_MODE_ONE
+                        com.fnmusic.tv.core.model.playback.RepeatBehavior.All -> androidx.media3.common.Player.REPEAT_MODE_ALL
+                    }
+                    android.os.Handler(targetPlayer.applicationLooper).post {
+                        targetPlayer.repeatMode = targetRepeatMode
+                        if (snapshot.kind == com.fnmusic.tv.core.model.playback.QueueKind.Normal) {
+                            PlaybackTransportBridge.setOwnership(PlaybackTransportOwnership.Normal)
+                        }
+                    }
+                }
                 result.set(
                     MediaSession.MediaItemsWithStartPosition(
                         snapshot.items,

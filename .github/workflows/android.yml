@@ -105,15 +105,22 @@ jobs:
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: robolectric-
 
-      # 单元测试门禁：所有模块的单测在出包前必须全绿。
-      # app 带 flavor，任务名是 testSideloadDebugUnitTest，须显式列出（unqualified
-      # testDebugUnitTest 只能匹配无 flavor 的 core 模块，此前 app 单测被静默跳过）。
+      # 单元测试与 Lint 门禁：所有模块（含 JVM 模块 :core:model / :core:lyrics）在出包前必须全绿。
       # AppDatabaseMigrationTest 在 Windows 本地会因 androidx.sqlite 的
       # SupportSQLiteDriver 只按 '/' 切 basename 而失败（上游未修），Linux 上天然通过。
-      - name: Run unit tests
+      - name: Run unit tests and lint
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon --stacktrace testDebugUnitTest :app:testSideloadDebugUnitTest
+          ./gradlew --no-daemon --stacktrace \
+            :core:model:test \
+            :core:lyrics:test \
+            :core:data:testDebugUnitTest \
+            :core:playback:testDebugUnitTest \
+            :app:testSideloadDebugUnitTest \
+            :app:testStoreDebugUnitTest \
+            :app:lintSideloadDebug \
+            :app:lintStoreDebug
+          ./tool/release-metadata/test-generate-release-metadata.sh
 
       - name: Restore release signing identity
         id: signing

@@ -1,5 +1,6 @@
 package com.fnmusic.tv.core.data.backend
 
+import com.fnmusic.tv.core.data.api.parseIso8601MillisOrNull
 import com.fnmusic.tv.core.model.Album
 import com.fnmusic.tv.core.model.Artist
 import com.fnmusic.tv.core.model.CollectionGuid
@@ -9,8 +10,6 @@ import com.fnmusic.tv.core.model.Playlist
 import com.fnmusic.tv.core.model.Track
 import com.fnmusic.tv.core.model.TrackGuid
 import kotlinx.serialization.Serializable
-import java.time.Instant
-import java.time.OffsetDateTime
 
 /**
  * Jellyfin 的 DTO 与领域映射。
@@ -56,11 +55,7 @@ internal data class JellyfinUserDataDto(
 /** Jellyfin 的时间戳是 ISO-8601 字符串（"2026-10-03T12:34:56.789Z"）；解析不出返回 null。 */
 internal fun String?.jellyfinTimeMillisOrNull(): Long? = this
     ?.trim()?.takeIf(String::isNotEmpty)
-    ?.let { raw ->
-        runCatching { Instant.parse(raw).toEpochMilli() }
-            .recoverCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }
-            .getOrNull()
-    }
+    ?.let(::parseIso8601MillisOrNull)
 
 @Serializable
 internal data class JellyfinMediaSourceDto(
@@ -217,5 +212,5 @@ internal fun formatLrcTimestamp(ticks: Long): String {
     val minutes = totalMs / 60_000
     val seconds = (totalMs % 60_000) / 1_000
     val centis = (totalMs % 1_000) / 10
-    return "%02d:%02d.%02d".format(minutes, seconds, centis)
+    return String.format(java.util.Locale.US, "%02d:%02d.%02d", minutes, seconds, centis)
 }

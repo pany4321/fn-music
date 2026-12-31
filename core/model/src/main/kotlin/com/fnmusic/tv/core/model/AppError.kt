@@ -16,4 +16,4 @@ sealed interface AppError {
     data class Unknown(val diagnosticCode: String? = null) : AppError
 }
 
-class AppException(val error: AppError, cause: Throwable? = null) : Exception(null, cause)
+class AppException(val error: AppError, cause: Throwable? = null) : Exception(error.toString(), cause)

@@ -10,8 +10,11 @@ import com.fnmusic.tv.BuildConfig
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +24,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 internal class UpdateCoordinator(
     private val application: Application,
@@ -33,6 +38,7 @@ internal class UpdateCoordinator(
     private val installer: UpdateApkInstaller = UpdateInstaller(application),
     private val canRequestPackageInstalls: () -> Boolean = application::canRequestPackageInstallsCompat,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : UpdateController {
     private val mutableState = MutableStateFlow<UpdateUiState>(if (client == null) UpdateUiState.Disabled else UpdateUiState.Idle)
     override val state: StateFlow<UpdateUiState> = mutableState.asStateFlow()
@@ -53,8 +59,10 @@ internal class UpdateCoordinator(
     private var systemHandoff: SystemHandoff? = null
 
     init {
-        preferences.cleanBelow(BuildConfig.VERSION_CODE.toLong())
-        downloader.cleanAll()
+        scope.launch(ioDispatcher) {
+            preferences.cleanBelow(BuildConfig.VERSION_CODE.toLong())
+            downloader.cleanAll()
+        }
     }
 
     fun onForeground() {
@@ -114,6 +122,15 @@ internal class UpdateCoordinator(
             return
         }
         if (downloadJob?.isActive == true) return
+        when (mutableState.value) {
+            is UpdateUiState.Downloading,
+            is UpdateUiState.Verifying,
+            is UpdateUiState.AwaitingInstallPermission,
+            is UpdateUiState.PreparingInstaller,
+            is UpdateUiState.AwaitingSystemConfirmation,
+            -> return
+            else -> Unit
+        }
         checkJob = scope.launch {
             mutableState.value = UpdateUiState.Checking(source)
             var succeeded = false
@@ -212,8 +229,12 @@ internal class UpdateCoordinator(
             is UpdateUiState.Downloading, is UpdateUiState.Verifying -> cancelDownload()
             is UpdateUiState.PreparingInstaller, is UpdateUiState.AwaitingSystemConfirmation -> Unit
             else -> {
-                verifiedApk?.delete()
+                val apkToDelete = verifiedApk
                 verifiedApk = null
+                systemHandoff = null
+                if (apkToDelete != null) {
+                    scope.launch(ioDispatcher) { apkToDelete.delete() }
+                }
                 mutableState.value = if (enabled) UpdateUiState.Idle else UpdateUiState.Disabled
             }
         }
@@ -256,12 +277,16 @@ internal class UpdateCoordinator(
     }
 
     override fun cancelDownload() {
-        downloadJob?.cancel()
+        val job = downloadJob
         downloadJob = null
-        downloader.cleanAll()
-        verifiedApk?.delete()
+        val apkToDelete = verifiedApk
         verifiedApk = null
         systemHandoff = null
+        scope.launch(ioDispatcher) {
+            job?.cancelAndJoin()
+            downloader.cleanAll()
+            apkToDelete?.delete()
+        }
         if (
             mutableState.value is UpdateUiState.Downloading ||
             mutableState.value is UpdateUiState.Verifying ||
@@ -292,6 +317,14 @@ internal class UpdateCoordinator(
         mutableState.value = UpdateUiState.PreparingInstaller(manifest)
         scope.launch {
             try {
+                // Re-verify presence and digest after returning from system settings (cacheDir can be evicted).
+                val intact = withContext(ioDispatcher) {
+                    apk.isFile && apk.length() == manifest.apkSize && fileSha256(apk) == manifest.apkSha256
+                }
+                if (!intact) {
+                    finishInstallError("更新文件已失效，请重新下载", manifest)
+                    return@launch
+                }
                 systemHandoff = SystemHandoff.Installer
                 mutableState.value = UpdateUiState.AwaitingSystemConfirmation(manifest)
                 installer.install(apk)
@@ -301,6 +334,19 @@ internal class UpdateCoordinator(
                 finishInstallError("无法打开系统安装程序，请重新下载后再试", manifest)
             }
         }
+    }
+
+    private fun fileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     fun handleIntentLaunchFailure() {
@@ -315,9 +361,12 @@ internal class UpdateCoordinator(
     }
 
     private fun finishInstallError(message: String, manifest: UpdateManifest) {
-        verifiedApk?.delete()
+        val apkToDelete = verifiedApk
         verifiedApk = null
         systemHandoff = null
+        if (apkToDelete != null) {
+            scope.launch(ioDispatcher) { apkToDelete.delete() }
+        }
         mutableState.value = UpdateUiState.Error(message, manifest)
     }
 
@@ -336,8 +385,8 @@ internal class UpdateCoordinator(
     suspend fun shutdownForExit() {
         timerJob?.cancel()
         checkJob?.cancel()
-        downloadJob?.cancel()
-        downloader.cleanAll()
+        downloadJob?.cancelAndJoin()
+        withContext(ioDispatcher) { downloader.cleanAll() }
         effectChannel.close()
     }
 

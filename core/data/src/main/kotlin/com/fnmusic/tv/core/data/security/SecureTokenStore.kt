@@ -33,6 +33,8 @@ internal data class StoredLoginProfile(
     val kind: String = SERVER_KIND_FNOS,
     /** 服务器自己报的名字（登录成功后回填），源列表用它做标题。 */
     val serverName: String? = null,
+    /** 原始 FNID（车机 LAN → 中继切换重探用；直连登录或 Jellyfin 为 null）。 */
+    val fnId: String? = null,
 ) {
     val serverKind: ServerKind
         get() = if (kind == SERVER_KIND_JELLYFIN) ServerKind.Jellyfin else ServerKind.FnOs
@@ -79,6 +81,7 @@ internal interface TokenStore {
 
 internal class SecureTokenStore(context: Context) : TokenStore {
     private val preferences = context.getSharedPreferences("secure_session", Context.MODE_PRIVATE)
+    private val keyStoreLock = Any()
     private val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
     override fun read(): String? = decrypt(TOKEN, TOKEN_IV)
@@ -104,7 +107,8 @@ internal class SecureTokenStore(context: Context) : TokenStore {
         val encrypted = preferences.getString(valueKey, null) ?: return null
         val iv = preferences.getString(ivKey, null) ?: return null
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+        val key = synchronized(keyStoreLock) { getOrCreateKey() }
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
         String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
     }.getOrNull()
 
@@ -115,9 +119,10 @@ internal class SecureTokenStore(context: Context) : TokenStore {
         if (encrypted == null || iv == null) return DecryptionResult.Unreadable
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
+            val key = synchronized(keyStoreLock) { getOrCreateKey() }
             cipher.init(
                 Cipher.DECRYPT_MODE,
-                getOrCreateKey(),
+                key,
                 GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)),
             )
             DecryptionResult.Ready(
@@ -136,8 +141,19 @@ internal class SecureTokenStore(context: Context) : TokenStore {
     }
 
     private fun encrypt(valueKey: String, ivKey: String, value: String) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val cipher = synchronized(keyStoreLock) {
+            try {
+                Cipher.getInstance(TRANSFORMATION).apply {
+                    init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                }
+            } catch (_: java.security.GeneralSecurityException) {
+                // Recover from invalidated/corrupted AndroidKeyStore keys after OS updates/TEE resets.
+                runCatching { keyStore.deleteEntry(ALIAS) }
+                Cipher.getInstance(TRANSFORMATION).apply {
+                    init(Cipher.ENCRYPT_MODE, generateKey())
+                }
+            }
+        }
         val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         check(
             preferences.edit()
@@ -161,15 +177,17 @@ internal class SecureTokenStore(context: Context) : TokenStore {
 
     private fun getOrCreateKey(): SecretKey {
         (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).run {
-            init(
-                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .build(),
-            )
-            generateKey()
-        }
+        return generateKey()
+    }
+
+    private fun generateKey(): SecretKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).run {
+        init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build(),
+        )
+        generateKey()
     }
 
     private companion object {

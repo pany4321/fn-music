@@ -18,12 +18,25 @@ internal fun rebaseApiUri(uri: Uri, apiBase: String, streamPathPrefix: String): 
     val base = Uri.parse(apiBase)
     val baseAuthority = base.authority ?: return null
     val baseScheme = base.scheme?.takeIf(String::isNotEmpty) ?: return null
-    if (uri.scheme == baseScheme && uri.authority == baseAuthority) return null
+    if (uri.scheme.equals(baseScheme, ignoreCase = true) && uri.authority.equals(baseAuthority, ignoreCase = true)) {
+        return null
+    }
     val path = uri.path ?: return null
-    if (!path.startsWith(streamPathPrefix)) return null
+    val markerIndex = path.indexOf(streamPathPrefix)
+    if (markerIndex < 0) return null
+    val basePath = base.encodedPath?.trimEnd('/').orEmpty()
+    val suffixPath = path.substring(markerIndex)
+    val rebasedPath = if (basePath.isEmpty()) {
+        suffixPath
+    } else if (basePath.endsWith(streamPathPrefix.trimEnd('/'))) {
+        basePath + path.substring(markerIndex + streamPathPrefix.trimEnd('/').length)
+    } else {
+        basePath + suffixPath
+    }
     return uri.buildUpon()
         .scheme(baseScheme)
         .authority(baseAuthority)
+        .encodedPath(rebasedPath)
         .build()
 }
 

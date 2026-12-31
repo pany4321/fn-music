@@ -50,7 +50,7 @@ internal class UpdateDownloader(
             withContext(Dispatchers.IO) {
                 call.execute().use { response ->
                     if (!response.isSuccessful) throw UpdateFailure("下载更新失败（${response.code}）")
-                    if (response.request.url.host != validateHttpsUri(manifest.apkUrl, "APK 地址").host) {
+                    if (!response.request.url.host.equals(validateHttpsUri(manifest.apkUrl, "APK 地址").host, ignoreCase = true)) {
                         throw UpdateFailure("APK 下载发生了跨域跳转")
                     }
                     val responseLength = response.body.contentLength()
@@ -62,6 +62,8 @@ internal class UpdateDownloader(
                         partial.outputStream().buffered().use { output ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                             var total = 0L
+                            var lastReportAtNanos = 0L
+                            var lastReportPercent = -1L
                             while (true) {
                                 coroutineContext.ensureActive()
                                 val count = input.read(buffer)
@@ -70,7 +72,17 @@ internal class UpdateDownloader(
                                 if (total > manifest.apkSize) throw UpdateFailure("更新文件大于预期")
                                 digest.update(buffer, 0, count)
                                 output.write(buffer, 0, count)
-                                onProgress(total)
+                                val nowNanos = System.nanoTime()
+                                val percent = if (manifest.apkSize > 0L) (total * 100L) / manifest.apkSize else 0L
+                                if (
+                                    total == manifest.apkSize ||
+                                    percent != lastReportPercent ||
+                                    nowNanos - lastReportAtNanos >= PROGRESS_THROTTLE_NANOS
+                                ) {
+                                    lastReportAtNanos = nowNanos
+                                    lastReportPercent = percent
+                                    onProgress(total)
+                                }
                             }
                             if (total != manifest.apkSize) throw UpdateFailure("更新文件不完整")
                         }
@@ -101,5 +113,9 @@ internal class UpdateDownloader(
 
     fun cleanPartial() {
         directory.listFiles { file -> file.name.endsWith(".part") }?.forEach(File::delete)
+    }
+
+    private companion object {
+        const val PROGRESS_THROTTLE_NANOS = 100_000_000L
     }
 }

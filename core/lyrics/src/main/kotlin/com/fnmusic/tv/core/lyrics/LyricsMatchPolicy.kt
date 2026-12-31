@@ -346,11 +346,24 @@ class LyricsCandidateScorer(
 internal fun sequenceRatio(left: String, right: String): Double {
     if (left == right) return 1.0
     if (left.isEmpty() || right.isEmpty()) return 0.0
-    val leftPoints = left.codePoints().toArray()
-    val rightPoints = right.codePoints().toArray()
+    val leftPoints = toCodePointsArray(left)
+    val rightPoints = toCodePointsArray(right)
     val matches = matchingBlocks(leftPoints, 0, leftPoints.size, rightPoints, 0, rightPoints.size)
         .sumOf { it.size }
     return 2.0 * matches / (leftPoints.size + rightPoints.size)
+}
+
+/** Pure JVM/API-1 replacement for `String.codePoints().toArray()` (API 24+). */
+private fun toCodePointsArray(value: String): IntArray {
+    val result = IntArray(Character.codePointCount(value, 0, value.length))
+    var outIndex = 0
+    var charIndex = 0
+    while (charIndex < value.length) {
+        val codePoint = Character.codePointAt(value, charIndex)
+        result[outIndex++] = codePoint
+        charIndex += Character.charCount(codePoint)
+    }
+    return result
 }
 
 private data class MatchBlock(val left: Int, val right: Int, val size: Int)

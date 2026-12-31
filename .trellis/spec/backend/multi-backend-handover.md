@@ -93,7 +93,7 @@
 ## 4. 环境与命令（新会话直接用）
 
 - **JDK**：`JAVA_HOME="D:/research/android/env/jdk-21.0.12.1+1"`（必须显式设置）
-- **adb**：`D:/research/android/Sdk/platform-tools/adb.exe`；真机序列号 `3B1F5VEA9BBV3NFR`（debug 包 `com.fnmusic.tv.debug`）
+- **adb**：`adb.exe`（真机序列号仅记录在本地忽略目录 `.trellis/local/`，debug 包 `com.fnmusic.tv.debug`）
 - **门禁**：`./gradlew :app:testSideloadDebugUnitTest :app:lintSideloadDebug`（绿）
   　另：`./gradlew :core:data:testDebugUnitTest --tests "*JellyfinMappingTest*"`
   ⚠️ `core:data` 的两个 `AppDatabaseMigrationTest` 在 **Windows 上必然失败**（Robolectric 临时路径问题，与改动无关，CI/Linux 绿）
@@ -116,7 +116,7 @@
 3. ✅ `ServerConnector` + `FnOsConnector` 拆出；`PlaybackCredentials` → `PlaybackAuth(apiBase, headers, cacheNamespace, streamPathPrefix)`；
    `PlaybackService` 的头注入与 `PlaybackRehoming` 前缀判定随之泛化（细节见 §3.1）。
 4. ✅ **真机回归（飞牛侧）已全绿**：门禁（`:app` 单测 115 + lint 通过；`core:data` 130 中仅 Windows 必失败的
-   `AppDatabaseMigrationTest` 两例；`core:playback` 47 全绿）。真机（3B1F5VEA9BBV3NFR，`1.4.4-debug (55)`）逐项验过：
+   `AppDatabaseMigrationTest` 两例；`core:playback` 47 全绿）。真机（`1.4.4-debug (55)`）逐项验过：
    - **全新登录**：卸载重装（清数据）→ 走 D-pad 填地址/账号/密码 → 登录直达首页（`FnOsConnector.connect` + `login` + `me` 全链路）；
    - **首页四行**（歌单索引/随机专辑/随机歌曲/最近添加）与三张卡片封面、我的页（用户信息 + 歌手行 + 歌手详情页）；
    - **搜索**：无结果文案 + 命中歌手（Bandari 186 首）与歌曲行；**最近播放页** 7 首（`recentTracks`）；

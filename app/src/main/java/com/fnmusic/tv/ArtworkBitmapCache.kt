@@ -96,8 +96,12 @@ internal class ArtworkBitmapCache(
             // 也不让整页崩掉——清掉内存缓存，把可用堆让给后面的绘制。
             val decoded = try {
                 permitsFor(key.variant).withPermit { loader(key.coverId, key.variant) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (_: OutOfMemoryError) {
                 synchronized(lock) { memory.evictAll() }
+                null
+            } catch (_: Exception) {
                 null
             }
             decoded?.also { bitmap ->
@@ -144,6 +148,7 @@ internal class ArtworkBitmapCache(
 }
 
 internal fun decodeArtwork(bytes: ByteArray, targetLongEdge: Int): Bitmap? {
+    val safeEdge = targetLongEdge.coerceAtLeast(1)
     if (bytes.size > 20 * 1024 * 1024) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -151,8 +156,8 @@ internal fun decodeArtwork(bytes: ByteArray, targetLongEdge: Int): Bitmap? {
     if (bounds.outWidth.toLong() * bounds.outHeight.toLong() > 16_000_000L) return null
     var sample = 1
     while (
-        bounds.outWidth / sample > targetLongEdge ||
-        bounds.outHeight / sample > targetLongEdge ||
+        bounds.outWidth / sample > safeEdge ||
+        bounds.outHeight / sample > safeEdge ||
         (bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > 16_000_000L
     ) sample *= 2
     return BitmapFactory.decodeByteArray(

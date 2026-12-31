@@ -105,6 +105,7 @@ class PlaybackController(
     )
     private val snapshotPersistence = PlaybackSnapshotPersistence(scope, snapshotWriter)
     private var controller: MediaController? = null
+    private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private var ticker: Job? = null
     private var queuePageJob: Job? = null
     private var roamJob: Job? = null
@@ -212,12 +213,18 @@ class PlaybackController(
                 }
             }
         }
+        if (controller != null || controllerFuture != null) return
         PlaybackTransportBridge.setOwnership(PlaybackTransportOwnership.Restoring)
-        if (controller != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
         future.addListener(
             {
+                if (controllerFuture !== future) {
+                    MediaController.releaseFuture(future)
+                    return@addListener
+                }
+                controllerFuture = null
                 runCatching { future.get() }.onSuccess { mediaController ->
                     controller = mediaController
                     mediaController.addListener(listener)
@@ -289,8 +296,17 @@ class PlaybackController(
         val player = controller ?: return null
         if (tracks.isEmpty()) return null
         beginStructuralTransition()
-        val selected = startIndex.coerceIn(tracks.indices)
-        val activeIds = tracks.map { track -> track.track.guid.value }
+        val normalizedTracks: List<PlaybackTrack>
+        val selected: Int
+        if (segments == null) {
+            val targetGuid = tracks[startIndex.coerceIn(tracks.indices)].track.guid.value
+            normalizedTracks = tracks.distinctBy { it.track.guid.value }
+            selected = normalizedTracks.indexOfFirst { it.track.guid.value == targetGuid }.coerceAtLeast(0)
+        } else {
+            normalizedTracks = tracks
+            selected = startIndex.coerceIn(tracks.indices)
+        }
+        val activeIds = normalizedTracks.map { track -> track.track.guid.value }
         val previousShuffleOrder = shuffleOrderIds
         val restoreShuffle = playMode == PlayMode.Shuffle
         if (restoreShuffle) {
@@ -319,7 +335,7 @@ class PlaybackController(
         }
         failedDirection = null
         queueError = null
-        player.setMediaItems(tracks.map(::mediaItem), selected, 0L)
+        player.setMediaItems(normalizedTracks.map(::mediaItem), selected, 0L)
         applyModeLocally(player, playMode)
         player.prepare()
         if (autoPlay) player.play() else player.pause()
@@ -543,8 +559,17 @@ class PlaybackController(
     }
 
     fun next() {
-        if (queueKind == QueueKind.Roam) advanceRoam(RoamDirection.Next)
-        else controller?.seekToNextMediaItem()
+        if (queueKind == QueueKind.Roam) {
+            advanceRoam(RoamDirection.Next)
+            return
+        }
+        controller?.let { player ->
+            player.seekToNextMediaItem()
+            if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+                player.prepare()
+                if (player.playWhenReady) player.play()
+            }
+        }
     }
 
     fun previous() {
@@ -555,6 +580,10 @@ class PlaybackController(
         controller?.let { player ->
             if (player.currentPosition > PREVIOUS_RESTART_THRESHOLD_MS) player.seekTo(0L)
             else player.seekToPreviousMediaItem()
+            if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+                player.prepare()
+                if (player.playWhenReady) player.play()
+            }
         }
     }
 
@@ -572,7 +601,11 @@ class PlaybackController(
     fun selectQueueItem(queueIndex: Int): PlaybackTransition? {
         val player = controller ?: return null
         if (queueKind != QueueKind.Normal || queueIndex !in 0 until player.mediaItemCount) return null
+        consecutiveDecodeFailures = 0
         player.seekTo(queueIndex, 0L)
+        if (player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+        }
         player.play()
         return structuralSnapshot(player)
     }
@@ -616,14 +649,46 @@ class PlaybackController(
         val player = controller ?: return null
         if (queueKind != QueueKind.Normal) return null
         if (tracks.isEmpty()) return null
-        if (player.mediaItemCount + tracks.size > MAX_QUEUE_ITEMS) return null
+        val currentIndex = player.currentMediaItemIndex.takeIf { it in 0 until player.mediaItemCount } ?: -1
+        val currentId = if (currentIndex >= 0) player.getMediaItemAt(currentIndex).mediaId else null
+        val uniqueIncoming = tracks
+            .distinctBy { it.track.guid.value }
+            .filterNot { it.track.guid.value == currentId }
+        if (uniqueIncoming.isEmpty()) return null
+        val existingIds = HashSet<String>(player.mediaItemCount)
+        for (index in 0 until player.mediaItemCount) {
+            existingIds.add(player.getMediaItemAt(index).mediaId)
+        }
+        val newTrackCount = uniqueIncoming.count { it.track.guid.value !in existingIds }
+        if (player.mediaItemCount + newTrackCount > MAX_QUEUE_ITEMS) return null
         beginStructuralTransition()
         queueSource = null
         queueWindow = null
         failedDirection = null
         queueError = null
         val restoreShuffle = playMode == PlayMode.Shuffle
-        player.addMediaItems(player.currentMediaItemIndex + 1, tracks.map(::mediaItem))
+        val wasEmpty = player.mediaItemCount == 0
+        var targetIndex = if (currentIndex >= 0) currentIndex + 1 else 0
+        for (track in uniqueIncoming) {
+            val id = track.track.guid.value
+            val existingIndex = (0 until player.mediaItemCount)
+                .firstOrNull { player.getMediaItemAt(it).mediaId == id }
+            if (existingIndex != null) {
+                if (existingIndex != targetIndex) {
+                    val adjustedTarget = if (existingIndex < targetIndex) targetIndex - 1 else targetIndex
+                    player.moveMediaItem(existingIndex, adjustedTarget)
+                    targetIndex = adjustedTarget + 1
+                } else {
+                    targetIndex += 1
+                }
+            } else {
+                player.addMediaItem(targetIndex, mediaItem(track))
+                targetIndex += 1
+            }
+        }
+        if (wasEmpty) {
+            player.prepare()
+        }
         queueProjector.clear()
         project(player)
         if (restoreShuffle && player.mediaItemCount > 0) {
@@ -719,8 +784,9 @@ class PlaybackController(
                 shuffleOrderIds = request.orderIds
                 applyModeLocally(player, PlayMode.Shuffle)
                 project(player)
-                if (request.persistOnAccept) {
-                    check(structuralSnapshot(player)?.revision == request.activationRevision) {
+                if (request.persistOnAccept && currentNamespace != null) {
+                    val savedRevision = structuralSnapshot(player)?.revision
+                    check(savedRevision == null || savedRevision == request.activationRevision) {
                         "Shuffle activation revision changed before persistence"
                     }
                 }
@@ -768,8 +834,11 @@ class PlaybackController(
         loadQueuePage(direction)
     }
 
-    fun clearSession(): PlaybackTransition? {
+    fun clearSession(expectedNamespace: String? = null): PlaybackTransition? {
         val namespace = currentNamespace
+        if (expectedNamespace != null && namespace != expectedNamespace) {
+            return null
+        }
         beginStructuralTransition()
         controller?.run {
             stop()
@@ -808,8 +877,8 @@ class PlaybackController(
         return transition
     }
 
-    suspend fun clearSessionDurably() {
-        clearSession()?.awaitCommitted()
+    suspend fun clearSessionDurably(expectedNamespace: String? = null) {
+        clearSession(expectedNamespace)?.awaitCommitted()
     }
 
     fun disconnect() {
@@ -837,6 +906,9 @@ class PlaybackController(
     private fun releaseController() {
         ticker?.cancel()
         ticker = null
+        trackReportScheduler.cancel()
+        controllerFuture?.let(MediaController::releaseFuture)
+        controllerFuture = null
         controller?.removeListener(listener)
         controller?.release()
         controller = null
@@ -1181,6 +1253,7 @@ class PlaybackController(
 
     private fun beginStructuralTransition(cancelRoam: Boolean = true) {
         generation++
+        consecutiveDecodeFailures = 0
         pendingShuffle = null
         queuePageJob?.cancel()
         queuePageJob = null
@@ -1200,7 +1273,7 @@ class PlaybackController(
                     updateProgress(player)
                     checkpointSnapshot(player)
                     // 连续解码失败计数的复位依据：当前曲目真实播放超过 1 秒。
-                    if (player.currentPosition > 1_000L) {
+                    if (player.isPlaying && player.currentPosition > 1_000L) {
                         consecutiveDecodeFailures = 0
                     }
                 }

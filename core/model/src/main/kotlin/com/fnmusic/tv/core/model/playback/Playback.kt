@@ -99,9 +99,16 @@ fun <T> boundedQueueWindow(
     if (items.isEmpty()) return BoundedQueueWindow(emptyList(), 0, 0)
     val selected = selectedIndex.coerceIn(items.indices)
     val maximumStart = (items.size - maxSize).coerceAtLeast(0)
+    val alignedMaxStart = (((maximumStart + pageSize - 1) / pageSize) * pageSize)
+        .coerceAtMost(items.lastIndex)
     val centeredStart = (selected - maxSize / 2).coerceAtLeast(0)
+    val selectedPageStart = (selected / pageSize) * pageSize
+    val minStartForSelected = (selected - maxSize + 1).coerceAtLeast(0)
+    val minAlignedStartForSelected = ((minStartForSelected + pageSize - 1) / pageSize) * pageSize
     val start = ((centeredStart / pageSize) * pageSize)
-        .coerceAtMost((maximumStart / pageSize) * pageSize)
+        .coerceIn(minAlignedStartForSelected.coerceAtMost(selectedPageStart), alignedMaxStart.coerceAtLeast(selectedPageStart))
+        .coerceAtMost(selectedPageStart)
+        .coerceAtLeast(minStartForSelected.coerceAtMost(selectedPageStart))
     val window = items.subList(start, (start + maxSize).coerceAtMost(items.size))
     return BoundedQueueWindow(window, selected - start, start)
 }

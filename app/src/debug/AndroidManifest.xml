@@ -11,6 +11,7 @@
         <activity
             android:name="androidx.activity.ComponentActivity"
             android:screenOrientation="landscape"
+            tools:ignore="DiscouragedApi"
             tools:replace="android:screenOrientation" />
     </application>
 

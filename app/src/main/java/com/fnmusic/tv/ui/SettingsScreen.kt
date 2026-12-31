@@ -482,9 +482,9 @@ internal fun SettingsScreen(
                                 modifier = Modifier
                                     .width(104.dp)
                                     .focusProperties {
-                                        up = clearCacheFocus
-                                        // 下方是界面缩放行（新增），再往下才是更新按钮。
-                                        down = scaleFocuses.first()
+                                        // Allow natural geometric up/down across wrapped FlowRow lines.
+                                        up = FocusRequester.Default
+                                        down = FocusRequester.Default
                                         left = themeFocuses.getOrNull(index - 1)
                                             ?: FocusRequester.Cancel
                                         right = themeFocuses.getOrNull(index + 1)
@@ -757,9 +757,9 @@ private fun SettingsActionButton(
             containerColor = SettingsControl,
             contentColor = FnColors.Text,
             focusedContainerColor = FnColors.Coral,
-            focusedContentColor = FnColors.Text,
+            focusedContentColor = FnColors.OnAccent,
             pressedContainerColor = FnColors.Coral,
-            pressedContentColor = FnColors.Text,
+            pressedContentColor = FnColors.OnAccent,
             disabledContainerColor = FnColors.Disabled,
             disabledContentColor = FnColors.Muted,
         ),

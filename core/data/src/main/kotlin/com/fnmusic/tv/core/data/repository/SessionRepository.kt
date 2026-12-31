@@ -142,7 +142,12 @@ class SessionRepository internal constructor(
     /** 当前会话的后端类型（未登录时按默认飞牛解释旧档案）。 */
     val serverKind: ServerKind get() = connection?.kind ?: activeProfile()?.serverKind ?: ServerKind.FnOs
 
-    private val probeCache = mutableMapOf<String, ServerProbe>()
+    private val probeCache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, ServerProbe>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ServerProbe>?): Boolean =
+                size > 64
+        },
+    )
     private val authVerification = Mutex()
     private val credentialsMutex = Mutex()
 
@@ -548,10 +553,43 @@ class SessionRepository internal constructor(
         if (_state.value !is SessionState.SignedIn) return false
         loadRememberedCredentials()
         val profile = activeProfile()
-        val targetServer = profile?.server ?: savedServer
+        val targetServer = profile?.fnId?.takeIf(String::isNotBlank) ?: profile?.server ?: savedServer
         if (targetServer.isBlank()) return false
+        val rediscover = profile?.fnId?.isNotBlank() == true || ConnectionResolver.isFnId(targetServer)
         return try {
-            restoreAttempt(targetServer, profile)
+            val connector = connectorFor(profile?.serverKind ?: ServerKind.FnOs)
+            val accessCode = profile?.accessCode.orEmpty().ifBlank { memoryAccessCode.orEmpty() }
+            val connected = connector.connect(
+                ConnectRequest(
+                    input = targetServer,
+                    useHttps = false,
+                    accessCode = accessCode,
+                    relayMode = if (rediscover) null else (profile?.relayMode ?: savedRelayMode),
+                ),
+            )
+            val token = memoryToken
+            if (token != null) {
+                try {
+                    val user = connector.me(connected, token)
+                    completeSignIn(connected, user)
+                    return true
+                } catch (cause: AppException) {
+                    if (cause.error != AppError.Unauthenticated || profile == null) return false
+                }
+            }
+            val savedProfile = profile ?: return false
+            // Do not clear current token/binding before re-login succeeds.
+            val result = connector.reLogin(
+                connection = connected,
+                username = savedProfile.username,
+                savedHash = PasswordHash.parse(savedProfile.passwordSha256),
+                deviceId = deviceId,
+            ) ?: return false
+            memoryToken = result.token
+            memoryAccessCode = savedProfile.accessCode
+            memoryProfileId = savedProfile.id
+            persistProfile(savedProfile.copy(userToken = result.token, lastUsedAt = clock()), makeActive = true)
+            completeSignIn(result.connection, result.user)
             true
         } catch (cause: CancellationException) {
             throw cause
@@ -653,31 +691,37 @@ class SessionRepository internal constructor(
         val result = if (password != null) {
             connector.login(connected, username, password, deviceId)
         } else {
-            val viaToken = savedToken?.takeIf(String::isNotBlank)?.let { token ->
+            val reLoginResult = connector.reLogin(connected, username, savedHash, deviceId)
+            reLoginResult ?: savedToken?.takeIf(String::isNotBlank)?.let { token ->
                 // 令牌续期：把"目标源的令牌"显式传给 me()，**不动全局内存令牌**——
                 // 切换瞬间旧会话的在飞请求还在跑，换全局令牌会让它们带错凭据、
                 // 401 连锁把当前会话打成未登录（真机踩过）。
-                runCatching { connector.me(connected, token) }
-                    .getOrNull()
-                    ?.let { ServerLoginResult(token, it, connected) }
-            }
-            connector.reLogin(connected, username, savedHash, deviceId)
-                ?: viaToken
-                ?: throw AppException(AppError.Unauthenticated)
+                try {
+                    ServerLoginResult(token, connector.me(connected, token), connected)
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: AppException) {
+                    if (cause.error == AppError.Unauthenticated || cause.error == AppError.AccountDisabled) {
+                        null
+                    } else {
+                        throw cause
+                    }
+                }
+            } ?: throw AppException(AppError.Unauthenticated)
         }
-        memoryToken = result.token
-        memoryAccessCode = accessCode.takeIf(String::isNotBlank)
-        rememberedCredentialsLoaded = true
         val canonicalServer = result.connection.persistentServer
         val relayMode = (result.connection as? ServerConnection.FnOs)?.access?.relayMode ?: false
         val matching = securePayload.profiles.firstOrNull {
             it.server == canonicalServer && it.username == username && it.serverKind == kind
         }
         if (remember) {
+            val preservedFnId = serverInput.trim().takeIf(ConnectionResolver::isFnId)
+                ?: matching?.fnId
             val profile = StoredLoginProfile(
                 id = existingProfileId ?: matching?.id ?: UUID.randomUUID().toString(),
                 server = canonicalServer,
                 serverName = result.connection.identity.name.takeIf(String::isNotBlank),
+                fnId = preservedFnId,
                 relayMode = relayMode,
                 username = username,
                 // Jellyfin 服务端只认明文，哈希没法重放，所以那边留空（免密续期靠令牌）。
@@ -687,15 +731,18 @@ class SessionRepository internal constructor(
                 lastUsedAt = clock(),
                 kind = StoredLoginProfile.kindId(kind),
             )
-            memoryProfileId = profile.id
             persistProfile(profile, makeActive = true)
             clearLegacyCredentials()
+            memoryProfileId = profile.id
         } else {
             memoryProfileId = null
             removeMatchingProfile(canonicalServer, username)
             clearLegacyCredentials()
         }
         recordServer(canonicalServer, relayMode)
+        memoryToken = result.token
+        memoryAccessCode = accessCode.takeIf(String::isNotBlank)
+        rememberedCredentialsLoaded = true
         completeSignIn(result.connection, result.user)
     }
 

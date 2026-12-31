@@ -5,6 +5,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -27,9 +29,10 @@ internal fun Button(
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val latestOnClick = rememberUpdatedState(onClick)
     TvMaterialButton(
         onClick = onClick,
-        modifier = modifier.touchCompatibleClick(enabled = enabled, onClick = onClick),
+        modifier = modifier.touchCompatibleClick(enabled = enabled, onClickState = latestOnClick),
         enabled = enabled,
         scale = scale,
         shape = shape,
@@ -40,16 +43,17 @@ internal fun Button(
     )
 }
 
-private fun Modifier.touchCompatibleClick(enabled: Boolean, onClick: () -> Unit): Modifier =
+private fun Modifier.touchCompatibleClick(enabled: Boolean, onClickState: State<() -> Unit>): Modifier =
     if (!enabled) {
         this
     } else {
-        pointerInput(enabled, onClick) {
+        pointerInput(enabled, onClickState) {
             awaitEachGesture {
                 val down = awaitFirstDown(
                     requireUnconsumed = false,
                     pass = PointerEventPass.Initial,
                 )
+                if (down.isConsumed) return@awaitEachGesture
                 val pointerId = down.id
                 val downPosition = down.position
                 var moved = false
@@ -61,9 +65,11 @@ private fun Modifier.touchCompatibleClick(enabled: Boolean, onClick: () -> Unit)
                         moved = true
                     }
                     if (!change.pressed && change.previousPressed) {
-                        if (!moved) {
+                        val withinBounds = change.position.x in 0f..size.width.toFloat() &&
+                            change.position.y in 0f..size.height.toFloat()
+                        if (!moved && withinBounds) {
                             change.consume()
-                            onClick()
+                            onClickState.value()
                         }
                         break
                     }

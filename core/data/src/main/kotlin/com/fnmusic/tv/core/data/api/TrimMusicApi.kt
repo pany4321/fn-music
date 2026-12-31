@@ -18,6 +18,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import javax.net.ssl.HttpsURLConnection
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -264,10 +265,14 @@ class TrimMusicApi(
             builder.header(name, value)
         }
         return suspendCancellableCoroutine { continuation ->
-            var activeCall: Call? = null
+            val activeCall = AtomicReference<Call?>(null)
             fun enqueue(request: Request, redirects: Int) {
                 val call = client.newCall(request)
-                activeCall = call
+                activeCall.set(call)
+                if (continuation.isCancelled) {
+                    call.cancel()
+                    return
+                }
                 call.enqueue(
                     object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
@@ -279,10 +284,17 @@ class TrimMusicApi(
                                 val next = response.header("Location")?.let { request.url.resolve(it) }
                                 response.close()
                                 if (!continuation.isActive) return
-                                if (next == null) {
+                                if (next == null || (request.url.isHttps && !next.isHttps)) {
                                     continuation.resumeWithException(AppException(AppError.NetworkUnavailable))
                                 } else {
-                                    enqueue(request.newBuilder().url(next).build(), redirects + 1)
+                                    val nextBuilder = request.newBuilder().url(next)
+                                    val sameHost = next.host.equals(request.url.host, ignoreCase = true)
+                                    if (!sameHost && !isTrustedRelayRedirectHost(next.host)) {
+                                        nextBuilder.removeHeader("Authorization")
+                                        nextBuilder.removeHeader("Cookie")
+                                        nextBuilder.removeHeader("x-access-code")
+                                    }
+                                    enqueue(nextBuilder.build(), redirects + 1)
                                 }
                                 return
                             }
@@ -301,7 +313,7 @@ class TrimMusicApi(
                     },
                 )
             }
-            continuation.invokeOnCancellation { activeCall?.cancel() }
+            continuation.invokeOnCancellation { activeCall.get()?.cancel() }
             enqueue(builder.build(), redirects = 0)
         }
     }
@@ -345,24 +357,29 @@ class TrimMusicApi(
         /** 官方客户端事件枚举：TrackPlay = "track_play"。 */
         private const val EVENT_TYPE_TRACK_PLAY = "track_play"
 
+        private fun isTrustedRelayRedirectHost(host: String): Boolean {
+            val normalized = host.lowercase()
+            return normalized == "5ddd.com" || normalized.endsWith(".5ddd.com")
+        }
+
         // 进程内共享同一实例：连接池与 Dispatcher 全局复用——连接/恢复重试/换源此前
         // 每次都新建 client，旧实例的空闲连接要等 GC/5 分钟超时才释放。所有调用方
         // 配置完全相同，共享无行为差异；需要覆盖超时的调用方用 newBuilder() 派生（继承池）。
-        @Volatile
-        private var sharedClient: OkHttpClient? = null
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                // 不再对 HTTP/1.1 强制 `Connection: close`（上游遗留、无文档动机）：它杀死了
+                // keep-alive，让首屏约百张封面每张都付一次 TCP(+TLS) 握手。HTTPS 下协商 h2 本来
+                // 就不受影响；纯 HTTP 局域网实测 keep-alive 每请求省 ~8ms、广域网差距更大。
+                // 恢复 OkHttp 默认的"陈旧连接静默重试"，避免复用连接偶发失败变成封面加载失败。
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(20, TimeUnit.SECONDS)
+                .hostnameVerifier(NasHostnameVerifier(HttpsURLConnection.getDefaultHostnameVerifier()))
+                .build()
+        }
 
-        fun client(): OkHttpClient = sharedClient ?: OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            // 不再对 HTTP/1.1 强制 `Connection: close`（上游遗留、无文档动机）：它杀死了
-            // keep-alive，让首屏约百张封面每张都付一次 TCP(+TLS) 握手。HTTPS 下协商 h2 本来
-            // 就不受影响；纯 HTTP 局域网实测 keep-alive 每请求省 ~8ms、广域网差距更大。
-            // 恢复 OkHttp 默认的"陈旧连接静默重试"，避免复用连接偶发失败变成封面加载失败。
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(20, TimeUnit.SECONDS)
-            .hostnameVerifier(NasHostnameVerifier(HttpsURLConnection.getDefaultHostnameVerifier()))
-            .build()
-            .also { sharedClient = it }
+        fun client(): OkHttpClient = sharedClient
     }
 }
 

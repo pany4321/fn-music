@@ -46,9 +46,9 @@ class LyricsMatchCoordinator(
         } ?: RoundOutcome(failure = FailureKind.NetworkFailure)
         fast.found?.let { return@supervisorScope it }
 
-        // 离线短路：快源**全体**网络失败（不是"没搜到"）时，深挖轮只会同样失败，纯浪费。
-        val offline = fast.searchOutcomes.isNotEmpty() &&
-            fast.searchOutcomes.all { it.failure == FailureKind.NetworkFailure }
+        // 离线短路：快轮整体超时或快源全体网络失败（不是"没搜到"）时，深挖轮只会同样失败，纯浪费。
+        val offline = fast.failure == FailureKind.NetworkFailure ||
+            (fast.searchOutcomes.isNotEmpty() && fast.searchOutcomes.all { it.failure == FailureKind.NetworkFailure })
         val deep = if (deepSources.isEmpty() || offline) {
             RoundOutcome()
         } else {

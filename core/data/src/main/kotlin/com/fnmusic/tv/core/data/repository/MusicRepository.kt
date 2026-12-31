@@ -244,7 +244,10 @@ class MusicRepository internal constructor(
     /** 负缓存容量守卫：超限即清掉已过期条目（无界增长在低堆设备上是真实压力）。 */
     private fun pruneNegativeArtwork(nowMs: Long) {
         if (negativeArtworkUntil.size < 1024) return
-        negativeArtworkUntil.entries.removeIf { it.value <= nowMs }
+        val iterator = negativeArtworkUntil.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value <= nowMs) iterator.remove()
+        }
     }
     private val _favoriteState = MutableStateFlow(FavoriteLibraryState())
     val favoriteState: StateFlow<FavoriteLibraryState> = _favoriteState.asStateFlow()
@@ -290,13 +293,13 @@ class MusicRepository internal constructor(
             if (guid in playlistCoverFetchInFlight) return _playlistCovers.value[guid].orEmpty()
             playlistCoverFetchInFlight += guid
         }
+        val activeBackend = backend
+        var retryableFailure = false
         val covers = try {
-            // 首页/歌单页会为每个歌单各拉一次候选封面；不限制并发时十几二十个请求
-            // 同时打向 NAS，把首页首屏一起拖慢。这里串行化到固定并发数。
             playlistCoverSemaphore.withPermit {
                 val source = CatalogPageSource.PlaylistTracks(guid)
-                backend.catalogPage(source, page = 1, size = COVER_CANDIDATE_PAGE_SIZE)
-                    .let { backend.decodePage(source, it.rawJson).items }
+                activeBackend.catalogPage(source, page = 1, size = COVER_CANDIDATE_PAGE_SIZE)
+                    .let { activeBackend.decodeCarriedPage(source, it).items }
                     .asSequence()
                     .mapNotNull { track -> track.coverId?.trim()?.takeIf(String::isNotEmpty) }
                     .distinct()
@@ -307,11 +310,18 @@ class MusicRepository internal constructor(
         } catch (cause: CancellationException) {
             synchronized(playlistCoverFetchInFlight) { playlistCoverFetchInFlight -= guid }
             throw cause
+        } catch (cause: AppException) {
+            if (cause.error == AppError.NetworkUnavailable || cause.error == AppError.Unauthenticated) {
+                retryableFailure = true
+            }
+            emptyList()
         } catch (_: Exception) {
             emptyList()
         }
         synchronized(playlistCoverFetchInFlight) { playlistCoverFetchInFlight -= guid }
-        _playlistCovers.value = _playlistCovers.value + (guid to covers)
+        if (!retryableFailure && backend === activeBackend) {
+            _playlistCovers.update { it + (guid to covers) }
+        }
         return covers
     }
 
@@ -480,7 +490,11 @@ class MusicRepository internal constructor(
      */
     suspend fun deletePlaylist(playlistGuid: String) {
         backend.deletePlaylist(playlistGuid)
-        runCatching { responses.invalidateSource(session.cacheNamespace(), "playlists") }
+        val namespace = session.cacheNamespace()
+        val playlistsKey = contractVersionedKey(CatalogIndexSource.Playlists.cacheKey)
+        runCatching { responses.invalidateSource(namespace, playlistsKey) }
+        bestEffort { localStore.deleteIndex(namespace, playlistsKey) }
+        _playlistCovers.update { it - playlistGuid }
         invalidatePlaylistPages(playlistGuid)
     }
 
@@ -497,9 +511,10 @@ class MusicRepository internal constructor(
         val trimmed = name.trim()
         require(trimmed.isNotEmpty())
         val playlist = backend.createPlaylist(trimmed)
-        // 缓存键是 (namespace, kind, businessKey)：歌单索引登记在 businessKey="playlists" 上，
-        // 用 "index"（那是 kind）失效不掉，会导致重新打开弹窗时又读到旧列表。
-        runCatching { responses.invalidateSource(session.cacheNamespace(), "playlists") }
+        val namespace = session.cacheNamespace()
+        val playlistsKey = contractVersionedKey(CatalogIndexSource.Playlists.cacheKey)
+        runCatching { responses.invalidateSource(namespace, playlistsKey) }
+        bestEffort { localStore.deleteIndex(namespace, playlistsKey) }
         return playlist
     }
 
@@ -529,7 +544,14 @@ class MusicRepository internal constructor(
 
     /** 歌单内容在 NAS 上已变化，丢弃该歌单的缓存页，让下一次加载直接回源。 */
     private suspend fun invalidatePlaylistPages(playlistGuid: String) {
-        runCatching { responses.invalidateSource(session.cacheNamespace(), "playlist:$playlistGuid") }
+        val namespace = session.cacheNamespace()
+        val sourceKey = contractVersionedKey(CatalogPageSource.PlaylistTracks(playlistGuid).cacheKey)
+        val detailKey = contractVersionedKey(CatalogIndexSource.PlaylistDetail(playlistGuid).cacheKey)
+        runCatching { responses.invalidateSource(namespace, sourceKey) }
+        runCatching { responses.invalidateSource(namespace, detailKey) }
+        bestEffort { localStore.deletePages(namespace, sourceKey) }
+        bestEffort { localStore.deleteIndex(namespace, detailKey) }
+        _playlistCovers.update { it - playlistGuid }
     }
 
     suspend fun toggleFavorite(trackGuid: String, fallbackFavorite: Boolean): Result<Boolean> =
@@ -583,6 +605,8 @@ class MusicRepository internal constructor(
         favoriteListSnapshot = null
         favoriteListDegraded = false
         favoriteSnapshotGeneration.incrementAndGet()
+        favoriteSnapshotFlight?.second?.cancel()
+        favoriteSnapshotFlight = null
     }
 
     /**
@@ -601,6 +625,8 @@ class MusicRepository internal constructor(
         favoriteListSnapshot = null
         favoriteListDegraded = false
         favoriteSnapshotGeneration.incrementAndGet()
+        favoriteSnapshotFlight?.second?.cancel()
+        favoriteSnapshotFlight = null
     }
 
     /**
@@ -613,7 +639,7 @@ class MusicRepository internal constructor(
         // 同一份快照会混入两个源的曲目（结果虽被代际号丢弃，但混杂 guid 会污染本地时间表）。
         val flightBackend = backend
         val flight = repositoryScope.async {
-            val tracks = loadFavoriteSnapshot(namespace, flightBackend)
+            val tracks = loadFavoriteSnapshot(namespace, flightBackend, generation)
             favoriteMutationMutex.withLock {
                 if (favoriteSnapshotGeneration.get() == generation) {
                     favoriteListSnapshot = FavoriteListSnapshot(namespace, tracks)
@@ -656,24 +682,31 @@ class MusicRepository internal constructor(
     private suspend fun loadFavoriteSnapshot(
         namespace: String,
         backend: MusicBackend,
+        generation: Long,
     ): List<Track> {
         val fetched = mutableListOf<Track>()
         var page = 1
-        while (true) {
+        while (page <= ALL_TRACKS_PAGE_CAP) {
             val decoded = backend.favoriteTracks(page, FAVORITE_PAGE_SIZE).toDomainPage(page, FAVORITE_PAGE_SIZE)
             fetched += decoded.items
-            if (!decoded.hasNext) break
+            if (decoded.items.isEmpty() || !decoded.hasNext) break
             page += 1
         }
-        val localTimes = runCatching { localStore.favoriteTimes(namespace) }.getOrDefault(emptyMap())
-        val reconciliation = reconcileFavoriteTimes(
-            serverOrder = fetched.map { it.guid.value },
-            serverTimes = fetched.mapNotNull { track -> track.favoritedAt?.let { track.guid.value to it } }.toMap(),
-            localTimes = localTimes,
-            nowMillis = now(),
-        )
-        runCatching { localStore.recordFavoriteTimes(namespace, reconciliation.upserts) }
-        return fetched.sortedByDescending { reconciliation.times[it.guid.value] ?: Long.MIN_VALUE }
+        if (favoriteSnapshotGeneration.get() == generation) {
+            val localTimes = runCatching { localStore.favoriteTimes(namespace) }.getOrDefault(emptyMap())
+            val reconciliation = reconcileFavoriteTimes(
+                serverOrder = fetched.map { it.guid.value },
+                serverTimes = fetched.mapNotNull { track -> track.favoritedAt?.let { track.guid.value to it } }.toMap(),
+                localTimes = localTimes,
+                nowMillis = now(),
+            )
+            if (favoriteSnapshotGeneration.get() == generation) {
+                runCatching { localStore.recordFavoriteTimes(namespace, reconciliation.upserts) }
+                runCatching { localStore.deleteFavoriteTimes(namespace, reconciliation.removals) }
+            }
+            return fetched.sortedByDescending { reconciliation.times[it.guid.value] ?: Long.MIN_VALUE }
+        }
+        return fetched
     }
 
     suspend fun queuePage(source: QueueSource, page: Int): Page<Track> = when (source) {
@@ -768,17 +801,21 @@ class MusicRepository internal constructor(
             if (now() < until) return null
             negativeArtworkUntil.remove("$namespace|$coverId|$variant")
         }
+        var terminalAbsence = false
         val bytes = try {
-            loadArtwork(coverId, variant)
+            loadArtwork(coverId, variant).also { if (it == null) terminalAbsence = true }
         } catch (cause: CancellationException) {
             throw cause
-        } catch (_: AppException) {
+        } catch (cause: AppException) {
+            if (cause.error == AppError.NotFound || cause.error == AppError.Empty) {
+                terminalAbsence = true
+            }
             null
         }
-        if (bytes == null) {
+        if (terminalAbsence) {
             negativeArtworkUntil["$namespace|$coverId|$variant"] = now() + NEGATIVE_ARTWORK_TTL_MS
-        pruneNegativeArtwork(now())
-        } else {
+            pruneNegativeArtwork(now())
+        } else if (bytes != null) {
             negativeArtworkUntil.remove("$namespace|$coverId|$variant")
         }
         return bytes
@@ -800,6 +837,8 @@ class MusicRepository internal constructor(
         favoriteListSnapshot = null
         favoriteListDegraded = false
         favoriteSnapshotGeneration.incrementAndGet()
+        favoriteSnapshotFlight?.second?.cancel()
+        favoriteSnapshotFlight = null
     }
 
     suspend fun clearLocalNamespace(includeEssential: Boolean) {
@@ -814,6 +853,7 @@ class MusicRepository internal constructor(
 
     suspend fun clearAllEvictableCaches() {
         responses.invalidateAll()
+        negativeArtworkUntil.clear()
         artworkCache.clearAll()
         localStore.clearAllEvictable()
         _playlistCovers.value = emptyMap()
@@ -918,6 +958,7 @@ class MusicRepository internal constructor(
     ): Page<T> {
         require(pageSize > 0)
         val namespace = session.cacheNamespace()
+        val activeBackend = backend
         val sourceKey = contractVersionedKey(
             if (source.sizeSensitive) sizedPageSourceKey(source.cacheKey, pageSize) else source.cacheKey,
         )
@@ -927,7 +968,7 @@ class MusicRepository internal constructor(
             key = key,
             persist = { encoded ->
                 bestEffort {
-                    val resolved = decoded ?: backend.decodePage(source, encoded)
+                    val resolved = decoded ?: activeBackend.decodePage(source, encoded)
                     localStore.savePage(
                         CachedPageEntity(
                             namespace = namespace,
@@ -943,10 +984,8 @@ class MusicRepository internal constructor(
             },
         ) {
             try {
-                val raw = backend.catalogPage(source, page, pageSize)
-                // fetch 路径直接复用网络层已解出的 DTO（decodeCarriedPage），
-                // 省"DTO 编码回字符串 → 再解析"的往返；缓存命中路径仍走 decodePage。
-                decoded = backend.decodeCarriedPage(source, raw)
+                val raw = activeBackend.catalogPage(source, page, pageSize)
+                decoded = activeBackend.decodeCarriedPage(source, raw)
                 raw.rawJson
             } catch (cause: CancellationException) {
                 throw cause
@@ -954,7 +993,7 @@ class MusicRepository internal constructor(
                 if (cause.error != AppError.NetworkUnavailable) throw cause
                 val cached = fallback { localStore.page(namespace, sourceKey, page) } ?: throw cause
                 decoded = try {
-                    backend.decodePage(source, cached.payload)
+                    activeBackend.decodePage(source, cached.payload)
                 } catch (decodeFailure: Exception) {
                     if (decodeFailure is CancellationException) throw decodeFailure
                     throw cause
@@ -962,15 +1001,14 @@ class MusicRepository internal constructor(
                 cached.payload
             }
         }
-        // 内存命中时 decoded 为空：解码切到 Default——调用方（retainedScope）在 Main，
-        // 一页 50 条的 JSON 解析不能占用主线程。
-        val finalDecoded = decoded ?: withContext(Dispatchers.Default) { backend.decodePage(source, payload) }
+        val finalDecoded = decoded ?: withContext(Dispatchers.Default) { activeBackend.decodePage(source, payload) }
         return finalDecoded.toDomainPage(page, pageSize)
     }
 
     /** 目录索引：与 [cachedPage] 同一套缓存语义（内存 + Room），只是不分页。 */
     private suspend fun <T> cachedIndex(source: CatalogIndexSource<T>): T {
         val namespace = session.cacheNamespace()
+        val activeBackend = backend
         val sourceKey = contractVersionedKey(source.cacheKey)
         val cacheKey = ResponseCacheKey(namespace, "index", sourceKey)
         var decoded: T? = null
@@ -983,8 +1021,8 @@ class MusicRepository internal constructor(
             },
         ) {
             try {
-                backend.catalogIndex(source).rawJson.also { raw ->
-                    decoded = backend.decodeIndex(source, raw)
+                activeBackend.catalogIndex(source).rawJson.also { raw ->
+                    decoded = activeBackend.decodeIndex(source, raw)
                 }
             } catch (cause: CancellationException) {
                 throw cause
@@ -992,7 +1030,7 @@ class MusicRepository internal constructor(
                 if (cause.error != AppError.NetworkUnavailable) throw cause
                 val cached = fallback { localStore.index(namespace, sourceKey) } ?: throw cause
                 decoded = try {
-                    backend.decodeIndex(source, cached.payload)
+                    activeBackend.decodeIndex(source, cached.payload)
                 } catch (decodeFailure: Exception) {
                     if (decodeFailure is CancellationException) throw decodeFailure
                     throw cause
@@ -1000,7 +1038,7 @@ class MusicRepository internal constructor(
                 cached.payload
             }
         }
-        val finalDecoded = decoded ?: withContext(Dispatchers.Default) { backend.decodeIndex(source, payload) }
+        val finalDecoded = decoded ?: withContext(Dispatchers.Default) { activeBackend.decodeIndex(source, payload) }
         return finalDecoded
     }
 

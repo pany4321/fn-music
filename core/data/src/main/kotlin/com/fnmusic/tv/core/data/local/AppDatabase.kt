@@ -114,6 +114,9 @@ interface AppDao {
     @Query("UPDATE cache_page SET accessedAt = :accessedAt WHERE namespace = :namespace AND sourceKey = :sourceKey AND page = :page")
     suspend fun touchPage(namespace: String, sourceKey: String, page: Int, accessedAt: Long)
 
+    @Query("DELETE FROM cache_page WHERE namespace = :namespace AND sourceKey = :sourceKey")
+    suspend fun deletePagesBySource(namespace: String, sourceKey: String)
+
     @Upsert
     suspend fun upsertLyric(entity: CachedLyricEntity)
 
@@ -141,6 +144,9 @@ interface AppDao {
     @Query("UPDATE cache_index SET accessedAt = :accessedAt WHERE namespace = :namespace AND indexKey = :indexKey")
     suspend fun touchIndex(namespace: String, indexKey: String, accessedAt: Long)
 
+    @Query("DELETE FROM cache_index WHERE namespace = :namespace AND indexKey = :indexKey")
+    suspend fun deleteIndexByKey(namespace: String, indexKey: String)
+
     @Upsert
     suspend fun upsertFavoriteTimes(entities: List<FavoriteTimeEntity>)
 
@@ -153,25 +159,28 @@ interface AppDao {
     @Query("DELETE FROM favorite_time WHERE namespace = :namespace")
     suspend fun deleteFavoriteTimes(namespace: String)
 
-    @Query("SELECT COALESCE(SUM(length(payload)), 0) FROM cache_page")
+    @Query("DELETE FROM favorite_time WHERE namespace = :namespace AND trackGuid IN (:trackGuids)")
+    suspend fun deleteFavoriteTimesByGuids(namespace: String, trackGuids: List<String>)
+
+    @Query("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_page")
     suspend fun pagePayloadBytes(): Long
 
     /** 一次查询合计四张可淘汰表的 payload 总量（此前 4 条 SUM 分开跑 4 次全表扫描）。 */
     @Query(
-        "SELECT (SELECT COALESCE(SUM(length(payload)), 0) FROM cache_page) + " +
-            "(SELECT COALESCE(SUM(length(payload)), 0) FROM cache_lyric) + " +
-            "(SELECT COALESCE(SUM(length(payload)), 0) FROM cache_matched_lyric) + " +
-            "(SELECT COALESCE(SUM(length(payload)), 0) FROM cache_index)",
+        "SELECT (SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_page) + " +
+            "(SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_lyric) + " +
+            "(SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_matched_lyric) + " +
+            "(SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_index)",
     )
     suspend fun totalPayloadBytes(): Long
 
-    @Query("SELECT COALESCE(SUM(length(payload)), 0) FROM cache_lyric")
+    @Query("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_lyric")
     suspend fun lyricPayloadBytes(): Long
 
-    @Query("SELECT COALESCE(SUM(length(payload)), 0) FROM cache_matched_lyric")
+    @Query("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_matched_lyric")
     suspend fun matchedLyricPayloadBytes(): Long
 
-    @Query("SELECT COALESCE(SUM(length(payload)), 0) FROM cache_index")
+    @Query("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM cache_index")
     suspend fun indexPayloadBytes(): Long
 
     @Query("DELETE FROM cache_page WHERE rowid IN (SELECT rowid FROM cache_page ORDER BY accessedAt ASC LIMIT :count)")
