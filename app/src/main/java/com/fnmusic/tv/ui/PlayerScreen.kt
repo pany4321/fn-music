@@ -386,7 +386,7 @@ internal fun ImmersivePlayer(
             .focusRequester(playerFocus)
             .dismissPlayerChromeOnBack(
                 chromeVisible = controlsVisible || queueVisible,
-                consumeBackKeyUp = consumeBackKeyUp,
+                shouldConsumeBackKeyUp = { consumeBackKeyUp },
                 setConsumeBackKeyUp = { consumeBackKeyUp = it },
                 onDismiss = {
                     if (queueVisible) {
@@ -607,7 +607,7 @@ private fun PlaybackProgressValues(
 
 internal fun Modifier.dismissPlayerChromeOnBack(
     chromeVisible: Boolean,
-    consumeBackKeyUp: Boolean,
+    shouldConsumeBackKeyUp: () -> Boolean,
     setConsumeBackKeyUp: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ): Modifier = onPreviewKeyEvent { event ->
@@ -618,7 +618,7 @@ internal fun Modifier.dismissPlayerChromeOnBack(
             onDismiss()
             true
         }
-        consumeBackKeyUp -> {
+        shouldConsumeBackKeyUp() -> {
             if (event.type == KeyEventType.KeyUp) setConsumeBackKeyUp(false)
             true
         }
@@ -1313,7 +1313,7 @@ internal fun TvLyrics(
 }
 
 private fun defaultLyricsViewportHeight(poster: Boolean, controlsVisible: Boolean) = when {
-    controlsVisible && poster -> 240.dp
+    controlsVisible && poster -> 268.dp
     controlsVisible -> 264.dp
     poster -> 300.dp
     else -> 288.dp
@@ -2558,12 +2558,12 @@ private fun posterTransitionBrush(
             add(start + (endFraction - start) * t to mixed)
         }
     }
-    return Brush.horizontalGradient(colorStops = *stops.toTypedArray())
+    return Brush.horizontalGradient(colorStops = stops.toTypedArray())
 }
 
 /** 右侧面板刷：从面板色 OKLab 渐隐到混 10% 背景色，替代 sRGB 线性 lerp。 */
 @Composable
-private fun posterPanelBrush(panelColor: Color): Brush {
+private fun posterPanelBrush(panelColor: Color): Brush = remember(panelColor, FnColors.Background) {
     val samples = 8
     val panelOklab = colorToOklab(panelColor)
     val targetOklab = colorToOklab(
@@ -2583,7 +2583,7 @@ private fun posterPanelBrush(panelColor: Color): Brush {
             add(t to mixed)
         }
     }
-    return Brush.horizontalGradient(colorStops = *stops.toTypedArray())
+    Brush.horizontalGradient(colorStops = stops.toTypedArray())
 }
 
 internal fun interpolatedLyricPosition(

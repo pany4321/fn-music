@@ -93,6 +93,7 @@ class LoginHistorySmokeTest {
 
         composeRule.onNodeWithContentDescription("历史").performClick()
         composeRule.onNodeWithContentDescription("删除音乐源：飞牛音乐").performClick()
+        composeRule.onNodeWithText("删除").performClick()
         composeRule.waitUntil(5_000) { deleteCount.get() == 1 }
 
         assertEquals(0, loginCount.get())

@@ -342,9 +342,9 @@ internal fun LoginScreen(
         Column(
             Modifier.widthIn(max = 720.dp).fillMaxWidth(0.86f)
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 12.dp)
+                .padding(vertical = 8.dp)
                 .semantics { contentDescription = "登录表单" },
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             onBack?.let { back ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -608,7 +608,7 @@ internal fun LoginScreen(
                         submitting = false
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(54.dp)
+                modifier = Modifier.fillMaxWidth().height(48.dp)
                     .semantics { contentDescription = "连接" }
                     .focusProperties { up = httpsFocus }
                     .focusRequester(loginFocus),

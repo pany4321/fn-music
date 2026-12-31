@@ -1100,9 +1100,9 @@ private fun BrowseHome(
                 // and never scrolls.
                 .verticalScroll(rememberScrollState())
         ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Text("听点什么", fontSize = 25.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             HomeFeatureCard(
                 title = "随机漫游",
@@ -1182,9 +1182,9 @@ private fun BrowseHome(
                 },
             )
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(10.dp))
         Text("歌单", fontSize = 25.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(8.dp))
         // Row + horizontalScroll 取代 LazyRow：列表项常驻组合，行级 FocusRequester
         // 不会因滚动回收而失效（此前造成焦点卡死无法上下移动）。
         Row(
@@ -1480,7 +1480,7 @@ private fun HomeFeatureCard(
     }
     Button(
         onClick = onClick,
-        modifier = modifier.height(150.dp),
+        modifier = modifier.height(138.dp),
         shape = ButtonDefaults.shape(shape, shape, shape, shape, shape),
         scale = ButtonDefaults.scale(focusedScale = 1.018f),
         colors = ButtonDefaults.colors(

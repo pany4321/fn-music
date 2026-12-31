@@ -708,7 +708,7 @@ private fun PlayerBackKeyHarness() {
     Box(
         Modifier.fillMaxSize().dismissPlayerChromeOnBack(
             chromeVisible = controlsVisible,
-            consumeBackKeyUp = consumeBackKeyUp,
+            shouldConsumeBackKeyUp = { consumeBackKeyUp },
             setConsumeBackKeyUp = { consumeBackKeyUp = it },
             onDismiss = { controlsVisible = false },
         ),
@@ -822,7 +822,6 @@ private fun PlayerControlHarness(
             },
             onOpenQueue = {},
             onExitRoam = onExitRoam,
-            onFocusedSlot = {},
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -891,7 +890,6 @@ private fun PlayerRetryHarness(
             onCyclePlayMode = {},
             onOpenQueue = {},
             onExitRoam = {},
-            onFocusedSlot = {},
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }

@@ -1,6 +1,9 @@
 package com.fnmusic.tv
 
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsFocused
@@ -30,10 +33,12 @@ import java.util.concurrent.atomic.AtomicInteger
 class LoginSmokeTest {
     @get:Rule val composeRule = createComposeRule()
     private val loginAttempts = AtomicInteger()
+    private lateinit var inputModeManager: InputModeManager
 
     @Before fun renderLogin() {
         loginAttempts.set(0)
         composeRule.setContent {
+            inputModeManager = LocalInputModeManager.current
             FnMusicTheme {
                 LoginScreen(
                     savedServer = "",
@@ -60,19 +65,19 @@ class LoginSmokeTest {
     }
 
     private fun enterValidCredentials() {
-        enterField("NAS 地址或 FNID", "10.0.0.115")
+        enterField("服务器地址或 FNID", "10.0.0.115")
         enterField("账号", "test")
         enterField("密码", "a123456")
     }
 
     @Test fun loginSurfaceRendersRequiredControls() {
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodes(hasText("NAS 地址或 FNID")).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodes(hasText("服务器地址或 FNID")).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("NAS 地址或 FNID").fetchSemanticsNode()
+        composeRule.onNodeWithText("服务器地址或 FNID").fetchSemanticsNode()
         composeRule.onNodeWithText("账号").fetchSemanticsNode()
         composeRule.onNodeWithText("密码").fetchSemanticsNode()
-        composeRule.onNodeWithContentDescription("登录").fetchSemanticsNode()
+        composeRule.onNodeWithContentDescription("连接").fetchSemanticsNode()
         composeRule.onNodeWithContentDescription("账号").fetchSemanticsNode()
         composeRule.onNodeWithContentDescription("密码").fetchSemanticsNode()
         composeRule.onNodeWithContentDescription("安全码（未启用可留空）").fetchSemanticsNode()
@@ -81,10 +86,11 @@ class LoginSmokeTest {
     }
 
     @Test fun loginDpadFocusGraphTraversesEveryControl() {
+        composeRule.runOnIdle { inputModeManager.requestInputMode(InputMode.Keyboard) }
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodes(hasText("NAS 地址或 FNID")).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodes(hasText("服务器地址或 FNID")).fetchSemanticsNodes().isNotEmpty()
         }
-        val server = composeRule.onNodeWithContentDescription("NAS 地址或 FNID")
+        val server = composeRule.onNodeWithContentDescription("服务器地址或 FNID")
         val username = composeRule.onNodeWithContentDescription("账号")
         val password = composeRule.onNodeWithContentDescription("密码")
 
@@ -102,15 +108,15 @@ class LoginSmokeTest {
             .performKeyInput { pressKey(Key.DirectionLeft) }
         password.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         composeRule.onNodeWithContentDescription("保持登录").assertIsFocused()
-            .performKeyInput { pressKey(Key.DirectionDown) }
+            .performKeyInput { pressKey(Key.DirectionRight) }
         composeRule.onNodeWithContentDescription("HTTPS").assertIsFocused()
     }
 
     @Test fun serverEditingReturnsToBrowseBeforeDpadNavigation() {
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodes(hasText("NAS 地址或 FNID")).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodes(hasText("服务器地址或 FNID")).fetchSemanticsNodes().isNotEmpty()
         }
-        val server = composeRule.onNodeWithContentDescription("NAS 地址或 FNID")
+        val server = composeRule.onNodeWithContentDescription("服务器地址或 FNID")
         val username = composeRule.onNodeWithContentDescription("账号")
 
         server.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
@@ -152,7 +158,7 @@ class LoginSmokeTest {
     @Test fun loginButtonAcceptsPhysicalTouch() {
         enterValidCredentials()
 
-        composeRule.onNodeWithContentDescription("登录")
+        composeRule.onNodeWithContentDescription("连接")
             .assertIsEnabled()
             .performTouchInput { click() }
         composeRule.waitUntil(timeoutMillis = 5_000) { loginAttempts.get() == 1 }
@@ -160,17 +166,18 @@ class LoginSmokeTest {
 
     @Test fun loginButtonStillAcceptsDpadCenter() {
         enterValidCredentials()
+        composeRule.runOnIdle { inputModeManager.requestInputMode(InputMode.Keyboard) }
 
         composeRule.onNodeWithContentDescription("密码")
             .assertIsFocused()
             .performKeyInput { pressKey(Key.DirectionDown) }
         composeRule.onNodeWithContentDescription("保持登录")
             .assertIsFocused()
-            .performKeyInput { pressKey(Key.DirectionDown) }
+            .performKeyInput { pressKey(Key.DirectionRight) }
         composeRule.onNodeWithContentDescription("HTTPS")
             .assertIsFocused()
             .performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.onNodeWithContentDescription("登录")
+        composeRule.onNodeWithContentDescription("连接")
             .assertIsFocused()
             .performKeyInput { pressKey(Key.DirectionCenter) }
 

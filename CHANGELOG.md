@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.10 - 2026-12-31
+
+### 修复
+
+- **队列按返回键穿透两层**：`PlayerScreen` 的 `dismissPlayerChromeOnBack` 改为 `shouldConsumeBackKeyUp: () -> Boolean` lambda 读取最新状态，避免单次 `Key.Back` 的 `KeyDown`/`KeyUp` 在重组前穿透至 `BackHandler` 同时关掉队列与底部控制条。
+- **1080p 电视首屏与海报歌词裁切**：收紧首页「听点什么」与「歌单」区块垂直间距及功能卡高度（`150.dp` → `138.dp`），让首屏完整显示「全部歌单」卡片与副标题；收紧登录页垂直间距与「连接」按钮高度（`54.dp` → `48.dp`），1080p 下顶底完整不贴边；海报模式带控制条的歌词视口高度调整为 `268.dp`；`posterPanelBrush` 补充 `remember` 并移除两处冗余 `*` 展开警告。
+- **仪器化测试修复（44/44 全绿）**：更新 `PlayerOverlayFocusTest`（`shouldConsumeBackKeyUp`、移除废除的 `onFocusedSlot`）、`PlayerLyricsLayoutTest`（`positionProvider` 与非当前行换行断言）、`LoginHistorySmokeTest`（删除二次确认）、`LoginSmokeTest`（新文案、横排勾选框焦点与 `InputMode.Keyboard`）与 `SettingsScreenTest`（滚动校验与当前作者名）。
+
 ## 2.6.9 - 2026-12-31
 
 ### 修复与安全

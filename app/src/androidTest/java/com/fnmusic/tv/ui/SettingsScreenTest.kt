@@ -10,6 +10,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.fnmusic.tv.TvMusicApplication
 import java.io.File
@@ -43,13 +44,13 @@ class SettingsScreenTest {
             "256 MB",
             "关于",
             "音乐坞",
-            "Tag mig hånden",
+            "大南瓜",
             "github.com/pany4321/fn-music",
         ).forEach { label ->
-            compose.onNodeWithText(label).assertIsDisplayed()
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         }
         if (application.container.updateController.enabled) {
-            compose.onNodeWithText("检查更新").assertIsDisplayed()
+            compose.onNodeWithText("检查更新").performScrollTo().assertIsDisplayed()
         }
 
         val screenshot = File(application.filesDir, "settings-screen-test.png")

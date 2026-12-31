@@ -51,7 +51,7 @@ class PlayerLyricsLayoutTest {
                     buttonFocus.requestFocus()
                 }
                 Column {
-                    TvLyrics(testLyrics, 0L, null, loading = false, failed = false, poster = false)
+                    TvLyrics(testLyrics, { 0L }, null, loading = false, failed = false, poster = false)
                     Button(
                         onClick = {},
                         modifier = Modifier.focusRequester(buttonFocus),
@@ -67,12 +67,18 @@ class PlayerLyricsLayoutTest {
 
     @Test fun longLyricsWrapInsideTheAvailableWidth() {
         val longLine = "这是一句用于验证电视歌词布局的很长歌词，它需要在可用宽度内自然换行而不能越过播放器边界"
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             FnMusicTheme {
                 Box(Modifier.width(520.dp).testTag("lyrics-host")) {
                     TvLyrics(
-                        SyncedLyrics(listOf(SyncedLine(longLine, null, 0, 4_000))),
-                        0L,
+                        SyncedLyrics(
+                            listOf(
+                                SyncedLine("第一句", null, 0, 1_000),
+                                SyncedLine(longLine, null, 2_000, 6_000),
+                            ),
+                        ),
+                        { 0L },
                         null,
                         loading = false,
                         failed = false,
@@ -81,6 +87,7 @@ class PlayerLyricsLayoutTest {
                 }
             }
         }
+        composeRule.mainClock.advanceTimeBy(800)
 
         val host = composeRule.onNodeWithTag("lyrics-host").fetchSemanticsNode().boundsInRoot
         val text = boundsOf(longLine)
@@ -97,7 +104,7 @@ class PlayerLyricsLayoutTest {
                 positionMs = rememberTestState(0L)
                 TvLyrics(
                     lyrics = testLyrics,
-                    positionMs = positionMs.value,
+                    positionProvider = { positionMs.value },
                     staticLyric = null,
                     loading = false,
                     failed = false,
